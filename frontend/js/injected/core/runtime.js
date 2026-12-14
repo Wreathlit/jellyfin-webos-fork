@@ -34,6 +34,87 @@
         return Object.prototype.toString.call(value) === '[object Array]' ? value : [];
     };
 
+    Runtime.cloneShallowObject = function (value) {
+        if (!value || typeof value !== 'object') {
+            return {};
+        }
+
+        var clone = {};
+        for (var key in value) {
+            if (Object.prototype.hasOwnProperty.call(value, key)) {
+                clone[key] = value[key];
+            }
+        }
+        return clone;
+    };
+
+    Runtime.createRateTracker = function () {
+        var windowStartTs = 0;
+        var count = 0;
+        return {
+            record: function (now) {
+                if (!windowStartTs) {
+                    windowStartTs = now;
+                }
+                count++;
+                var elapsed = now - windowStartTs;
+                if (elapsed >= 1000) {
+                    var rate = Math.round((count * 1000 / elapsed) * 10) / 10;
+                    count = 0;
+                    windowStartTs = now;
+                    return rate;
+                }
+                return null;
+            },
+            increment: function () {
+                count++;
+            },
+            check: function (now) {
+                if (!windowStartTs) {
+                    windowStartTs = now;
+                }
+                var elapsed = now - windowStartTs;
+                if (elapsed >= 1000) {
+                    var rate = Math.round((count * 1000 / elapsed) * 10) / 10;
+                    count = 0;
+                    windowStartTs = now;
+                    return rate;
+                }
+                return null;
+            },
+            reset: function () {
+                windowStartTs = 0;
+                count = 0;
+            }
+        };
+    };
+
+    Runtime.findActiveVideo = function () {
+        var doc = window.document;
+        if (!doc || !doc.querySelectorAll) {
+            return null;
+        }
+        var videos = doc.querySelectorAll('video');
+        var best = null;
+
+        for (var i = 0; i < videos.length; i++) {
+            var video = videos[i];
+            if (!video) {
+                continue;
+            }
+
+            if (!best) {
+                best = video;
+            }
+
+            if (!video.paused && !video.ended) {
+                return video;
+            }
+        }
+
+        return best;
+    };
+
     Runtime.isNodeConnected = function (node) {
         if (!node) {
             return false;

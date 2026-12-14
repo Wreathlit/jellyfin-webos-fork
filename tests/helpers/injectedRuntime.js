@@ -28,10 +28,12 @@ const BUNDLE_FILES = [
     'frontend/js/injected/playback/hdrDecisions.js',
     'frontend/js/injected/playback/playbackInfoPatches.js',
     'frontend/js/injected/subtitles/scriptPatches.js',
+    'frontend/js/injected/subtitles/runtime.js',
     'frontend/js/injected/ui/pointerFirstClick.js',
     'frontend/js/injected/ui/headerPin.js',
     'frontend/js/injected/ui/qualityMenu.js',
     'frontend/js/injected/ui/settingsInjection.js',
+    'frontend/js/injected/diagnostics/overlay.js',
     'frontend/js/webOS.js'
 ];
 
@@ -1050,18 +1052,23 @@ function loadInjectedModules(moduleFileName) {
 // window it was written for, while the assertion still passes for an unrelated
 // reason. Reading the constant makes the drift fail instead.
 function bundleConstant(name) {
-    const source = fs.readFileSync(path.join(root, 'frontend', 'js', 'webOS.js'), 'utf8');
     const marker = 'var ' + name + ' = ';
-    const at = source.indexOf(marker);
-    if (at === -1) {
-        throw new Error('No constant named ' + name + ' in frontend/js/webOS.js');
+    for (let i = BUNDLE_FILES.length - 1; i >= 0; i--) {
+        const relativePath = BUNDLE_FILES[i];
+        const source = fs.readFileSync(path.join(root, relativePath), 'utf8');
+        const at = source.indexOf(marker);
+        if (at === -1) {
+            continue;
+        }
+
+        const value = parseFloat(source.slice(at + marker.length));
+        if (!isFinite(value)) {
+            throw new Error(name + ' in ' + relativePath + ' is not a plain numeric constant');
+        }
+        return value;
     }
 
-    const value = parseFloat(source.slice(at + marker.length));
-    if (!isFinite(value)) {
-        throw new Error(name + ' in frontend/js/webOS.js is not a plain numeric constant');
-    }
-    return value;
+    throw new Error('No constant named ' + name + ' in injected bundle files');
 }
 
 module.exports = {

@@ -65,11 +65,13 @@ assertScriptBefore('js/injected/core/mediaStreams.js', 'js/injected/playback/pro
 assertScriptBefore('js/injected/playback/profilePatches.js', 'js/injected/playback/hdrDecisions.js');
 assertScriptBefore('js/injected/playback/hdrDecisions.js', 'js/injected/playback/playbackInfoPatches.js');
 assertScriptBefore('js/injected/playback/playbackInfoPatches.js', 'js/injected/subtitles/scriptPatches.js');
-assertScriptBefore('js/injected/subtitles/scriptPatches.js', 'js/injected/ui/pointerFirstClick.js');
+assertScriptBefore('js/injected/subtitles/scriptPatches.js', 'js/injected/subtitles/runtime.js');
+assertScriptBefore('js/injected/subtitles/runtime.js', 'js/injected/ui/pointerFirstClick.js');
 assertScriptBefore('js/injected/ui/pointerFirstClick.js', 'js/injected/ui/headerPin.js');
 assertScriptBefore('js/injected/ui/headerPin.js', 'js/injected/ui/qualityMenu.js');
 assertScriptBefore('js/injected/ui/qualityMenu.js', 'js/injected/ui/settingsInjection.js');
-assertScriptBefore('js/injected/ui/settingsInjection.js', 'js/webOS.js');
+assertScriptBefore('js/injected/ui/settingsInjection.js', 'js/injected/diagnostics/overlay.js');
+assertScriptBefore('js/injected/diagnostics/overlay.js', 'js/webOS.js');
 
 for (let i = 0; i < assets.length; i++) {
     const asset = assets[i];
