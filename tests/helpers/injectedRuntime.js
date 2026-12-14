@@ -753,7 +753,7 @@ function loadInjectedRuntime(options) {
     FakeWorker.prototype.addEventListener = function () {};
     FakeWorker.prototype.removeEventListener = function () {};
 
-    const windowListeners = {};
+    const windowListeners = { capture: {}, bubble: {} };
     const window = {
         AppInfo: Object.assign({
             deviceId: 'test-device',
@@ -779,17 +779,30 @@ function loadInjectedRuntime(options) {
         // Chromium 68 has the URL constructor, and fetch() accepts one as its
         // input, so the bundle has to keep recognising that shape.
         URL: URL,
-        addEventListener(type, listener) {
-            windowListeners[type] = windowListeners[type] || [];
-            windowListeners[type].push(listener);
+        addEventListener(type, listener, capture) {
+            const bucket = capture ? windowListeners.capture : windowListeners.bubble;
+            bucket[type] = bucket[type] || [];
+            bucket[type].push(listener);
         },
-        removeEventListener(type, listener) {
-            if (!windowListeners[type]) {
+        removeEventListener(type, listener, capture) {
+            const bucket = capture ? windowListeners.capture : windowListeners.bubble;
+            if (!bucket[type]) {
                 return;
             }
-            windowListeners[type] = windowListeners[type].filter(function (candidate) {
+            bucket[type] = bucket[type].filter(function (candidate) {
                 return candidate !== listener;
             });
+        },
+        dispatchEvent(event) {
+            const captureList = (windowListeners.capture[event.type] || []).slice();
+            for (const listener of captureList) {
+                listener.call(window, event);
+            }
+            const bubbleList = (windowListeners.bubble[event.type] || []).slice();
+            for (const listener of bubbleList) {
+                listener.call(window, event);
+            }
+            return !event.defaultPrevented;
         },
         requestAnimationFrame(callback) {
             return clock.setTimeout(function () {

@@ -420,6 +420,7 @@
     var pointerFirstClickLastPointerDownTs = 0;
     var pointerFirstClickSuppressX = null;
     var pointerFirstClickSuppressY = null;
+    var pauseKeyCompatInitialized = false;
 
     function createRateTracker() {
         var windowStartTs = 0;
@@ -1717,6 +1718,36 @@
         window.addEventListener('mousedown', handlePointerFirstClickDown, true);
         window.addEventListener('mouseup', handlePointerFirstClickUp, true);
         window.addEventListener('click', handlePointerFirstClickNativeClick, true);
+    }
+
+    function initPauseKeyCompat() {
+        if (pauseKeyCompatInitialized || !window.addEventListener) {
+            return;
+        }
+        pauseKeyCompatInitialized = true;
+
+        // Jellyfin Web 12.0-12.4 removed `19: 'Pause'` from KeyNames and relies
+        // on event.code instead. On webOS 6 (Chromium 79), the remote Pause
+        // button arrives with keyCode 19 and an empty code string, leaving
+        // Pause inert. Filling event.code in the capture phase keeps the same
+        // event (no synthetic duplicate) and is a no-op where code is already set.
+        window.addEventListener('keydown', function (event) {
+            if (!event || event.defaultPrevented || event.keyCode !== 19 || event.code) {
+                return;
+            }
+            if (isPointerFirstClickEditableElement(event.target)) {
+                return;
+            }
+            try {
+                Object.defineProperty(event, 'code', {
+                    configurable: true,
+                    enumerable: true,
+                    value: 'Pause'
+                });
+            } catch (error) {
+                // Ignore non-configurable event instances.
+            }
+        }, true);
     }
 
     function clampHdrUiDimBrightness(value) {
@@ -5573,6 +5604,10 @@
             return 'pgssub';
         }
 
+        if (codec === 'vobsub' || codec === 'dvdsub' || codec === 'dvd_subtitle') {
+            return 'vobsub';
+        }
+
         return null;
     }
 
@@ -5715,6 +5750,21 @@
         return reasons || 'unlisted';
     }
 
+    function formatBitmapSubtitleDeliverySummary(stream) {
+        var method = (stream.DeliveryMethod || stream.deliveryMethod || '?').toString();
+        var flags = [];
+        if (stream.DeliveryUrl || stream.deliveryUrl) {
+            flags.push('u');
+        }
+        if (stream.SupportsExternalStream || stream.supportsExternalStream) {
+            flags.push('x');
+        }
+        if (stream.IsExternal || stream.isExternal) {
+            flags.push('e');
+        }
+        return method + (flags.length ? '/' + flags.join('') : '');
+    }
+
     function getPgsSubtitleDeliveryDiagnostic(payload, mediaSourceId) {
         if (!payload || typeof payload !== 'object') {
             return 'none';
@@ -5728,6 +5778,8 @@
         var streams = toArray(selectedSource.MediaStreams || selectedSource.mediaStreams);
         var pgsCount = 0;
         var summary = 'no-pgs';
+        var vobSubCount = 0;
+        var vobSubSummary = '';
         for (var j = 0; j < streams.length; j++) {
             var stream = streams[j];
             if (!stream) {
@@ -5736,31 +5788,26 @@
             if (!isSubtitleMediaStream(stream)) {
                 continue;
             }
-            if (getClientRenderableSubtitleFormat(stream) !== 'pgssub') {
+            var subtitleFormat = getClientRenderableSubtitleFormat(stream);
+            if (subtitleFormat === 'pgssub') {
+                pgsCount++;
+                if (pgsCount === 1) {
+                    summary = formatBitmapSubtitleDeliverySummary(stream);
+                }
                 continue;
             }
-
-            pgsCount++;
-            if (pgsCount > 1) {
-                continue;
+            if (subtitleFormat === 'vobsub') {
+                vobSubCount++;
+                if (vobSubCount === 1) {
+                    vobSubSummary = 'vobsub:' + formatBitmapSubtitleDeliverySummary(stream);
+                }
             }
-
-            var method = (stream.DeliveryMethod || stream.deliveryMethod || '?').toString();
-            var flags = [];
-            if (stream.DeliveryUrl || stream.deliveryUrl) {
-                flags.push('u');
-            }
-            if (stream.SupportsExternalStream || stream.supportsExternalStream) {
-                flags.push('x');
-            }
-            if (stream.IsExternal || stream.isExternal) {
-                flags.push('e');
-            }
-            summary = method + (flags.length ? '/' + flags.join('') : '');
         }
 
         if (pgsCount > 1) {
             summary += ' x' + pgsCount.toString();
+        } else if (!pgsCount && vobSubCount > 0) {
+            summary = vobSubCount > 1 ? vobSubSummary + ' x' + vobSubCount.toString() : vobSubSummary;
         }
 
         return summary;
@@ -6954,6 +7001,7 @@
         ['pgs-render-guard', syncPgsRenderGuard],
         ['pgs-renderer-options', syncPgsRendererOptionsHelper],
         ['pointer-first-click', initPointerFirstClickFocusFix],
+        ['pause-key-compat', initPauseKeyCompat],
         ['ass-script-interception', initAssScriptInterception],
         ['ass-renderer-interception', initAssRendererInterception],
         ['hdr-ui-dim-settings', applyHdrUiDimSettings],

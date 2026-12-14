@@ -873,6 +873,42 @@
         return true;
     }
 
+    function parseNormalizedDelimitedList(value) {
+        if (!value || typeof value !== 'string') {
+            return [];
+        }
+
+        var parts = value.split(/[,|]/);
+        var result = [];
+        for (var i = 0; i < parts.length; i++) {
+            var normalizedPart = parts[i].replace(/^\s+|\s+$/g, '').toLowerCase();
+            if (normalizedPart) {
+                result.push(normalizedPart);
+            }
+        }
+        return result;
+    }
+
+    // Mirrors Jellyfin 12's EncodingHelper.CanStreamCopyVideo() rotation gate:
+    // a non-zero source rotation not listed in Rotation / <codec>-rotation
+    // forces a video encode rather than stream copy.
+    function isVideoRotationBlockedByRequest(videoStream, sourceVideoCodec, url) {
+        var requestedRotations = parseNormalizedDelimitedList(
+            getQueryParameterValue(url, 'Rotation')
+                || getCodecOptionQueryValue(url, sourceVideoCodec, 'rotation')
+        );
+        if (!requestedRotations.length) {
+            return false;
+        }
+
+        var sourceRotation = parseFinitePlaybackNumber(getFirstObjectField(videoStream, ['Rotation', 'rotation']));
+        if (sourceRotation === null || sourceRotation === 0) {
+            return false;
+        }
+
+        return requestedRotations.indexOf(sourceRotation.toString()) === -1;
+    }
+
     // streamFields are JSON property names and stay case-sensitive; requestFields
     // are query parameter names, which getQueryParameterValue matches without
     // regard to case, so they only need one entry per distinct name.
@@ -918,7 +954,8 @@
         }
 
         if (isVideoProfileBlockedByRequest(videoStream, sourceVideoCodec, url)
-            || isVideoRangeBlockedByRequest(videoStream, sourceVideoCodec, url)) {
+            || isVideoRangeBlockedByRequest(videoStream, sourceVideoCodec, url)
+            || isVideoRotationBlockedByRequest(videoStream, sourceVideoCodec, url)) {
             return true;
         }
 

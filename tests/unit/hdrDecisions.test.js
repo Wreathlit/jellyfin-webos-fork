@@ -464,3 +464,45 @@ assert.strictEqual(hdr.isPlaybackVideoCopiedOrDirect('unknown'), false);
     // A zero profile is not a Dolby Vision signal.
     assert.strictEqual(hdr.getDynamicRangeHintFromMediaInfo({ videoDoViProfile: 0 }), 'unknown');
 }
+
+// --- Jellyfin 12 CanStreamCopyVideo Rotation gate ---------------------------
+{
+    const rotatedSource = {
+        PlayMethod: 'Transcode',
+        TranscodingUrl: '/videos/1/master.m3u8?VideoCodec=hevc&hevc-rotation=0|180',
+        MediaStreams: [
+            { Type: 'Video', Codec: 'hevc', Rotation: 90 }
+        ]
+    };
+    assert.strictEqual(
+        hdr.getPlaybackVideoDeliveryFromMediaSource(rotatedSource),
+        'transcode',
+        'non-zero source rotation missing from requested rotation list must block implicit stream copy'
+    );
+
+    const allowedRotatedSource = {
+        PlayMethod: 'Transcode',
+        TranscodingUrl: '/videos/1/master.m3u8?VideoCodec=hevc&Rotation=0|90|180',
+        MediaStreams: [
+            { Type: 'Video', Codec: 'hevc', Rotation: 90 }
+        ]
+    };
+    assert.strictEqual(
+        hdr.getPlaybackVideoDeliveryFromMediaSource(allowedRotatedSource),
+        'copy',
+        'source rotation listed in Rotation query option remains eligible for implicit stream copy'
+    );
+
+    const uprightSource = {
+        PlayMethod: 'Transcode',
+        TranscodingUrl: '/videos/1/master.m3u8?VideoCodec=hevc&hevc-rotation=180',
+        MediaStreams: [
+            { Type: 'Video', Codec: 'hevc', Rotation: 0 }
+        ]
+    };
+    assert.strictEqual(
+        hdr.getPlaybackVideoDeliveryFromMediaSource(uprightSource),
+        'copy',
+        'rotation 0 is never blocked by requested rotation constraints'
+    );
+}

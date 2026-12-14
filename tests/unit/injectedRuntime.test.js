@@ -1222,6 +1222,65 @@ test('webOS.css applies HDR subtitle opacity to libbitsub classless canvas', () 
 });
 
 
+// Jellyfin 12.0-12.4 dropped `19: 'Pause'` from KeyNames; on webOS 6 the
+// remote Pause button arrives as keyCode 19 with an empty code string.
+test('Pause key compatibility fills missing event.code on webOS 6 keyCode 19 events', () => {
+    const runtime = loadInjectedRuntime();
+    let observedCode = null;
+    runtime.window.addEventListener('keydown', function (event) {
+        observedCode = event.code;
+    });
+
+    const pauseEvent = { type: 'keydown', keyCode: 19, code: '', target: runtime.document.body };
+    runtime.window.dispatchEvent(pauseEvent);
+    assert.strictEqual(observedCode, 'Pause', 'bare keyCode 19 must expose code="Pause" to bubble listeners');
+
+    // Existing code (e.g. webOS 5/22+) and editable targets stay untouched.
+    const existingCodeEvent = { type: 'keydown', keyCode: 19, code: 'MediaPlayPause', target: runtime.document.body };
+    runtime.window.dispatchEvent(existingCodeEvent);
+    assert.strictEqual(observedCode, 'MediaPlayPause', 'non-empty event.code must not be overwritten');
+
+    const input = runtime.createElement('input', { attributes: { type: 'text' } });
+    const editableEvent = { type: 'keydown', keyCode: 19, code: '', target: input };
+    runtime.window.dispatchEvent(editableEvent);
+    assert.strictEqual(observedCode, '', 'editable inputs must not be rewritten');
+});
+
+// Jellyfin 12 renders VobSub subtitles client-side via libbitsub; diagnostics
+// should report VobSub delivery when no PGS stream is present.
+test('playback diagnostics report VobSub delivery when no PGS stream is present', async () => {
+    const runtime = loadInjectedRuntime({
+        featureOverrides: { playbackDiagnosticsEnabled: true }
+    });
+    const vobSubSource = {
+        Id: 'src-vobsub',
+        SupportsDirectPlay: true,
+        MediaStreams: [
+            { Type: 'Video', Codec: 'h264', VideoRangeType: 'SDR' },
+            {
+                Type: 'Subtitle',
+                Codec: 'vobsub',
+                DeliveryMethod: 'External',
+                DeliveryUrl: '/Videos/item-v/src-vobsub/Subtitles/2/Stream.mks',
+                SupportsExternalStream: true
+            }
+        ]
+    };
+
+    runtime.respondToFetch(() => ({ MediaSourceId: 'src-vobsub', MediaSources: [vobSubSource] }));
+    runtime.nativeShell.enableFullscreen();
+    await runtime.window.fetch(playbackInfoUrl('item-v', 'src-vobsub'));
+    await runtime.settle(600);
+
+    const overlay = runtime.document.querySelector('.webos-playback-diagnostics-overlay');
+    assert.ok(overlay, 'diagnostics overlay should be rendered');
+    assert.ok(
+        overlay.textContent.indexOf('subs pgs=vobsub:External/ux') !== -1,
+        'expected VobSub delivery summary in diagnostics overlay, got:\n' + overlay.textContent
+    );
+});
+
+
 module.exports = async function runInjectedRuntimeTests() {
     for (const testCase of cases) {
         try {
