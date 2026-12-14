@@ -460,7 +460,6 @@
     }
 
     Runtime.define('ui.pointerFirstClick', {
-        init: init,
-        isEditableElement: isEditableElement
+        init: init
     });
 })(window);

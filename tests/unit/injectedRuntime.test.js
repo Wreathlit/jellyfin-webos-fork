@@ -1233,7 +1233,8 @@ test('confirmed libbitsub skips redundant XHR inspection of standalone libbitsub
 
 // Jellyfin 12's libbitsub creates a classless <canvas> inside .videoPlayerContainer.
 // Ensure webOS.css applies both brightness and the shared subtitle opacity to it
-// with lower specificity than the ASS/libass rules below so ASS rules always win.
+// with lower specificity than the ASS/libass/JASSUB rules below, and avoids
+// high-specificity :not(...) chains on both canvas and img.
 test('webOS.css applies HDR subtitle opacity to libbitsub classless canvas without outranking ASS', () => {
     const fs = require('fs');
     const path = require('path');
@@ -1251,10 +1252,27 @@ test('webOS.css applies HDR subtitle opacity to libbitsub classless canvas witho
 
     const assRuleIndex = css.indexOf('.videoPlayerContainer .libassjs-canvas-parent canvas');
     assert.ok(assRuleIndex > canvasRuleMatch.index, 'ASS canvas rule must come after the general bitmap canvas rule');
+    assert.ok(
+        css.indexOf('[class*="jassub" i] canvas') > assRuleIndex,
+        'ASS rules must match uppercase JASSUB containers case-insensitively'
+    );
+    assert.ok(
+        css.indexOf('canvas[class*="jassub" i]') > assRuleIndex,
+        'ASS rules must match self-classed JASSUB canvases case-insensitively'
+    );
+    assert.ok(
+        css.indexOf('canvas[class*="libass" i]') > assRuleIndex,
+        'ASS rules must match self-classed libass canvases case-insensitively'
+    );
     assert.strictEqual(
         css.indexOf('canvas:not('),
         -1,
         'high-specificity canvas:not(...) rule must not exist and outrank ASS rules'
+    );
+    assert.strictEqual(
+        css.indexOf('img:not('),
+        -1,
+        'high-specificity img:not(...) rule must not exist and outrank ASS img rules'
     );
 });
 
@@ -1280,7 +1298,18 @@ test('Pause key compatibility fills missing or Unidentified event.code/key on we
     assert.strictEqual(observedCode, 'Pause', 'Unidentified code on keyCode 19 must normalize to "Pause"');
     assert.strictEqual(observedKey, 'Pause', 'Unidentified key on keyCode 19 must normalize to "Pause"');
 
-    // Existing code/key (e.g. webOS 5/22+) and editable targets stay untouched.
+    // Playback OSD sliders (<input type="range"> and [role="slider"]) routinely
+    // hold TV focus during playback and MUST still honor remote Pause.
+    const rangeSlider = runtime.createElement('input', { attributes: { type: 'range' }, className: 'osdPositionSlider' });
+    runtime.window.dispatchEvent({ type: 'keydown', keyCode: 19, code: '', key: '', target: rangeSlider });
+    assert.strictEqual(observedCode, 'Pause', 'focused range slider must still normalize Pause keyCode 19');
+    assert.strictEqual(observedKey, 'Pause', 'focused range slider must still normalize Pause key');
+
+    const roleSlider = runtime.createElement('div', { attributes: { role: 'slider' } });
+    runtime.window.dispatchEvent({ type: 'keydown', keyCode: 19, code: '', key: '', target: roleSlider });
+    assert.strictEqual(observedCode, 'Pause', 'focused role="slider" must still normalize Pause keyCode 19');
+
+    // Existing code/key (e.g. webOS 5/22+) and text-input targets stay untouched.
     const existingCodeEvent = { type: 'keydown', keyCode: 19, code: 'MediaPlayPause', key: 'MediaPlayPause', target: runtime.document.body };
     runtime.window.dispatchEvent(existingCodeEvent);
     assert.strictEqual(observedCode, 'MediaPlayPause', 'non-empty event.code must not be overwritten');
@@ -1289,8 +1318,12 @@ test('Pause key compatibility fills missing or Unidentified event.code/key on we
     const input = runtime.createElement('input', { attributes: { type: 'text' } });
     const editableEvent = { type: 'keydown', keyCode: 19, code: '', key: '', target: input };
     runtime.window.dispatchEvent(editableEvent);
-    assert.strictEqual(observedCode, '', 'editable inputs must not be rewritten');
-    assert.strictEqual(observedKey, '', 'editable input event.key must not be rewritten');
+    assert.strictEqual(observedCode, '', 'text inputs must not be rewritten');
+    assert.strictEqual(observedKey, '', 'text input event.key must not be rewritten');
+
+    const textarea = runtime.createElement('textarea');
+    runtime.window.dispatchEvent({ type: 'keydown', keyCode: 19, code: '', key: '', target: textarea });
+    assert.strictEqual(observedCode, '', 'textarea inputs must not be rewritten');
 });
 
 // Jellyfin 12 renders VobSub subtitles client-side via libbitsub; diagnostics

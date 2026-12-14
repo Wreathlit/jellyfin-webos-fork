@@ -389,6 +389,43 @@
         };
     }
 
+    function isTextInputElement(element) {
+        var current = element && element.nodeType === 1 ? element : element && element.parentNode;
+        while (current && current.nodeType === 1) {
+            var tagName = current.tagName ? current.tagName.toLowerCase() : '';
+            var role = current.getAttribute ? (current.getAttribute('role') || '').toLowerCase() : '';
+            var type = current.getAttribute ? (current.getAttribute('type') || '').toLowerCase() : '';
+
+            if (tagName === 'textarea' || current.isContentEditable) {
+                return true;
+            }
+
+            // Exclude range/slider controls: on TV playback the OSD seek bar
+            // (<input type="range" is="emby-slider">) and volume slider often
+            // hold focus when the user presses Pause on the remote.
+            if (tagName === 'input'
+                && type !== 'button'
+                && type !== 'submit'
+                && type !== 'reset'
+                && type !== 'checkbox'
+                && type !== 'radio'
+                && type !== 'range'
+                && type !== 'color'
+                && type !== 'file'
+                && type !== 'image') {
+                return true;
+            }
+
+            if (role === 'textbox' || role === 'searchbox' || role === 'spinbutton') {
+                return true;
+            }
+
+            current = current.parentNode;
+        }
+
+        return false;
+    }
+
     function initPauseKeyCompat() {
         if (pauseKeyCompatInitialized || !window.addEventListener) {
             return;
@@ -405,7 +442,7 @@
             if (!event || event.defaultPrevented || event.keyCode !== 19) {
                 return;
             }
-            if (webOSPointerFirstClick.isEditableElement(event.target)) {
+            if (isTextInputElement(event.target)) {
                 return;
             }
             if (!event.code || event.code === 'Unidentified') {

@@ -184,12 +184,14 @@
                 if (config.alwaysReconnect || !active) {
                     if (active) { observer.disconnect(); active = false; }
                     var targets = getTargets();
+                    var observedAny = false;
                     for (var i = 0; i < targets.length; i++) {
                         if (targets[i] && targets[i].target) {
                             observer.observe(targets[i].target, targets[i].config);
+                            observedAny = true;
                         }
                     }
-                    active = targets.length > 0;
+                    active = observedAny;
                 }
                 if (config.onEnabled) config.onEnabled();
             }

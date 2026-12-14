@@ -63,25 +63,31 @@ body.webos-hdr-ui-dim .videoSecondarySubtitlesInner {
 }
 
 /* Bitmap subtitle renderers (libbitsub/libpgs/VobSub) draw into canvas/img
-   overlays inside .videoPlayerContainer. Keep the canvas selector at (0, 2, 2)
-   so the ASS/libass rules below (0, 3, 2) always win even if an ASS canvas
-   has no "libass" class name of its own. */
+   overlays inside .videoPlayerContainer. Keep generic img/canvas fallbacks at
+   (0, 2, 2) so identifiable bitmap image rules and the ASS rules below
+   (0, 3, 2) always cascade cleanly without specificity inversion. */
+body.webos-hdr-ui-dim .videoPlayerContainer img {
+    filter: brightness(var(--webos-hdr-pgs-brightness, 0.5));
+}
+
 body.webos-hdr-ui-dim .videoPlayerContainer canvas,
-body.webos-hdr-ui-dim .videoPlayerContainer [class*="libpgs"] img,
-body.webos-hdr-ui-dim .videoPlayerContainer [class*="subtitle"] img {
+body.webos-hdr-ui-dim .videoPlayerContainer [class*="pgs" i] img,
+body.webos-hdr-ui-dim .videoPlayerContainer img[class*="pgs" i],
+body.webos-hdr-ui-dim .videoPlayerContainer [class*="bitsub" i] img,
+body.webos-hdr-ui-dim .videoPlayerContainer img[class*="bitsub" i],
+body.webos-hdr-ui-dim .videoPlayerContainer [class*="subtitle" i] img,
+body.webos-hdr-ui-dim .videoPlayerContainer img[class*="subtitle" i] {
     filter: brightness(var(--webos-hdr-pgs-brightness, 0.5));
     opacity: var(--webos-hdr-subtitle-opacity, 0.62);
 }
 
-/* Last-resort: plain img nodes without identifiable subtitle class names. */
-body.webos-hdr-ui-dim .videoPlayerContainer img:not([class*="pgs"]):not([class*="libpgs"]):not([class*="bitsub"]):not([class*="subtitle"]):not([class*="libass"]) {
-    filter: brightness(var(--webos-hdr-pgs-brightness, 0.5));
-}
-
 body.webos-hdr-ui-dim .videoPlayerContainer .libassjs-canvas-parent canvas,
-body.webos-hdr-ui-dim .videoPlayerContainer [class*="libass"] canvas,
-body.webos-hdr-ui-dim .videoPlayerContainer [class*="libass"] img,
-body.webos-hdr-ui-dim .videoPlayerContainer [class*="jassub"] canvas {
+body.webos-hdr-ui-dim .videoPlayerContainer [class*="libass" i] canvas,
+body.webos-hdr-ui-dim .videoPlayerContainer canvas[class*="libass" i],
+body.webos-hdr-ui-dim .videoPlayerContainer [class*="libass" i] img,
+body.webos-hdr-ui-dim .videoPlayerContainer img[class*="libass" i],
+body.webos-hdr-ui-dim .videoPlayerContainer [class*="jassub" i] canvas,
+body.webos-hdr-ui-dim .videoPlayerContainer canvas[class*="jassub" i] {
     filter: brightness(var(--webos-hdr-subtitle-brightness, 0.52));
     opacity: var(--webos-hdr-subtitle-opacity, 0.62);
 }

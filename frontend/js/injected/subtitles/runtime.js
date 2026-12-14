@@ -69,7 +69,6 @@
     var pgsScriptMainThreadPatchCount = 0;
     var pgsScriptObjectPatchCount = 0;
     var pgsScriptModePatchCount = 0;
-    var pgsScriptLastPatchInfo = 'none';
     var pgsRendererBackend = 'unknown';
     // How the current backend was classified: 'url' (script URL hint before the
     // content was fetched) or 'text' (actual bundle content). A URL-hint-only
@@ -404,7 +403,6 @@
             if (result.pgs.mode) {
                 pgsScriptModePatchCount++;
             }
-            pgsScriptLastPatchInfo = 'patched ' + (url || 'script');
             deps.debugLog('Patched PGS renderer script:', url || 'inline');
         }
 
@@ -425,10 +423,10 @@
         }
 
         if (result.pgs && result.pgs.criticalMissing) {
-            pgsScriptLastPatchInfo = 'missing critical PGS patch ' + (url || 'script')
+            var missingInfo = 'missing critical PGS patch ' + (url || 'script')
                 + ' mode=' + (result.pgs.mode ? '1' : '0')
                 + ' obj=' + (result.pgs.objectData ? '1' : '0');
-            deps.warnLog('PGS renderer critical patch did not match:', pgsScriptLastPatchInfo);
+            deps.warnLog('PGS renderer critical patch did not match:', missingInfo);
         }
 
         return result.text;

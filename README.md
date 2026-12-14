@@ -141,7 +141,7 @@ ordered in `frontend/js/index.js` (`injectedScriptUrls`) and enforced by
   `postMessage`/`terminate` hooks, monotonic media time clamping, `libbitsub`
   backend latch, and legacy `libpgs` runtime guards/counters.
 - `ui/pointerFirstClick.js` — Magic Remote / pointer direct first-click
-  activation and editable-element classification.
+  activation.
 - `ui/headerPin.js` — non-playback header pinning, offset measurement, and
   observer management.
 - `ui/qualityMenu.js` — player action-sheet quality menu extension, click hook,

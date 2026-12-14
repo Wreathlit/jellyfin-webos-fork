@@ -150,7 +150,9 @@ const root = path.resolve(__dirname, '..', '..');
     const probeInput = doc.createElement('input');
     probeInput.setAttribute('id', 'probeFlag');
     probeInput.setAttribute('type', 'checkbox');
-    probeInput.className = 'probe-flag';
+    probeInput.setAttribute('data-a', '1');
+    probeInput.setAttribute('data-b', '2');
+    probeInput.className = 'probe-flag extra-flag';
     doc.body.appendChild(probeLink);
     doc.body.appendChild(probeButton);
     doc.body.appendChild(probeInput);
@@ -161,6 +163,26 @@ const root = path.resolve(__dirname, '..', '..');
         doc.querySelector('input#probeFlag.probe-flag[type="checkbox"]'),
         probeInput,
         'compound tag#id.class[attr="value"] selector must match'
+    );
+    assert.strictEqual(
+        doc.querySelector('.probe-flag.extra-flag'),
+        probeInput,
+        'tagless compound .class1.class2 selector must match'
+    );
+    assert.strictEqual(
+        doc.querySelector('#probeFlag.probe-flag'),
+        probeInput,
+        'tagless compound #id.class selector must match'
+    );
+    assert.strictEqual(
+        doc.querySelector('.probe-flag[data-a="1"]'),
+        probeInput,
+        'tagless compound .class[attr="value"] selector must match'
+    );
+    assert.strictEqual(
+        doc.querySelector('[data-a="1"][data-b="2"]'),
+        probeInput,
+        'tagless compound [attr1][attr2] selector must match'
     );
 
     const listenerOrder = [];

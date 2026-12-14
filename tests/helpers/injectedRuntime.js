@@ -194,41 +194,57 @@ function createStyle() {
 }
 
 // Selector support is intentionally limited to what the bundle uses: a
-// comma-separated list of tag names, #id, .class, [attr] and [attr="value"].
+// comma-separated list of compound selectors made of tag names, #id, .class,
+// [attr], [attr="value"], and [attr*="value" i].
+function matchesSelectorPart(element, part) {
+    if (!part) {
+        return false;
+    }
+
+    if (part.charAt(0) === '#') {
+        return element.getAttribute('id') === part.slice(1);
+    }
+
+    if (part.charAt(0) === '.') {
+        return element.classList.contains(part.slice(1));
+    }
+
+    if (part.charAt(0) === '[') {
+        const attributeMatch = /^\[([^\]=*~|^$]+)(?:(\*)?=\s*"?([^\]"]*)"?(?:\s+(i))?)?\]$/i.exec(part);
+        if (!attributeMatch) {
+            return false;
+        }
+        const value = element.getAttribute(attributeMatch[1]);
+        if (attributeMatch[3] === undefined) {
+            return value !== null;
+        }
+        if (value === null) {
+            return false;
+        }
+        const caseInsensitive = !!attributeMatch[4];
+        const actual = caseInsensitive ? value.toLowerCase() : value;
+        const expected = caseInsensitive ? attributeMatch[3].toLowerCase() : attributeMatch[3];
+        if (attributeMatch[2] === '*') {
+            return actual.indexOf(expected) !== -1;
+        }
+        return actual === expected;
+    }
+
+    return element.tagName === part.toLowerCase();
+}
+
 function matchesSimpleSelector(element, selector) {
     selector = selector.trim();
     if (!selector) {
         return false;
     }
 
-    if (selector.charAt(0) === '#') {
-        return element.getAttribute('id') === selector.slice(1);
-    }
-
-    if (selector.charAt(0) === '.') {
-        return element.classList.contains(selector.slice(1));
-    }
-
-    if (selector.charAt(0) === '[') {
-        const attributeMatch = /^\[([^\]=]+)(?:\s*=\s*"?([^\]"]*)"?)?\]$/.exec(selector);
-        if (!attributeMatch) {
-            return false;
-        }
-        const value = element.getAttribute(attributeMatch[1]);
-        if (attributeMatch[2] === undefined) {
-            return value !== null;
-        }
-        return value === attributeMatch[2];
-    }
-
-    // Tag plus optional id/class/attribute qualifiers, e.g. 'button.selected'.
-    const parts = selector.split(/(?=[#.\[])/);
-    const tag = parts.shift();
-    if (tag && element.tagName !== tag.toLowerCase()) {
+    const parts = selector.split(/(?=[#.\[])/).filter(Boolean);
+    if (!parts.length) {
         return false;
     }
     for (const part of parts) {
-        if (!matchesSimpleSelector(element, part)) {
+        if (!matchesSelectorPart(element, part)) {
             return false;
         }
     }

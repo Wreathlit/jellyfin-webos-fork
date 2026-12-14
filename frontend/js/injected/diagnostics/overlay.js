@@ -205,7 +205,13 @@
     }
 
     function getAssCanvasInfo() {
-        var canvases = document.querySelectorAll('.videoPlayerContainer .libassjs-canvas-parent canvas, .videoPlayerContainer [class*="libass"] canvas');
+        var canvases = document.querySelectorAll(
+            '.videoPlayerContainer .libassjs-canvas-parent canvas,'
+            + ' .videoPlayerContainer [class*="libass" i] canvas,'
+            + ' .videoPlayerContainer canvas[class*="libass" i],'
+            + ' .videoPlayerContainer [class*="jassub" i] canvas,'
+            + ' .videoPlayerContainer canvas[class*="jassub" i]'
+        );
         if (!canvases || !canvases.length) {
             return 'none';
         }
@@ -275,8 +281,7 @@
             + ' clamp=' + subtitles.pgsTimeLastClampInfo
             + ' async=' + subtitles.pgsAsyncLastInfo
             + ' render=' + subtitles.pgsRenderLastInfo
-            + ' main=' + subtitles.pgsMainThreadLastInfo
-            + '\nASS script ' + subtitles.assScriptLastPatchInfo;
+            + ' main=' + subtitles.pgsMainThreadLastInfo;
     }
 
     function formatPgsLine(subtitles) {
@@ -336,6 +341,7 @@
             'HDR via=' + (snapshot.playbackDynamicRangeReason || '-') + ' ms=' + formatHdrDetectionHint(snapshot.hdrMediaSessionLastHint) + ' pi=' + formatHdrDetectionHint(snapshot.hdrPlaybackInfoLastHint) + '/' + snapshot.hdrPlaybackInfoCount + ' pend=' + (snapshot.pendingPlaybackInfoHint ? formatHdrDetectionHint(snapshot.pendingPlaybackInfoHint) : '-') + ' im=' + formatHdrDetectionHint(snapshot.hdrItemMetadataLastHint) + ' ui=' + formatHdrDetectionHint(snapshot.hdrPlaybackUiLastHint),
             'long=' + formatLongTaskInfo(now) + ' video=' + dimensions + ' t=' + currentTime + ' drop=' + formatNumber(dropped) + '/' + formatNumber(total),
             'ASS canvas=' + getAssCanvasInfo() + ' worker=' + formatAssWorkerInfo(subtitles),
+            'ASS script ' + subtitles.assScriptLastPatchInfo,
             formatPgsLine(subtitles),
             'subs pgs=' + snapshot.pgsSubtitleDeliveryDiagnostic + ' sup=' + snapshot.pgsSubtitleFetchDiagnostic + ' burn=' + snapshot.subtitleBurnInFixDiagnostic,
             'why=' + snapshot.playbackTranscodeReasonsDiagnostic + ' vid=' + snapshot.playbackVideoStreamDiagnostic

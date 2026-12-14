@@ -34,7 +34,7 @@ The app is already a Jellyfin Web container:
     detection, and `subtitles.assTimeSync` clock-sample evaluation) and
     `subtitles/runtime.js` (script interception queue, ASS worker hooks,
     monotonic media time, `libbitsub` latch, and legacy `libpgs` guards/counters);
-  - `ui/pointerFirstClick.js` (pointer direct activation + editable check),
+  - `ui/pointerFirstClick.js` (pointer direct activation),
     `ui/headerPin.js` (header pinning + observer), `ui/qualityMenu.js` (action-
     sheet quality menu + native select patching), `ui/settingsInjection.js`
     (Playback Settings DOM injection, registry-driven checkboxes, HDR sliders,
