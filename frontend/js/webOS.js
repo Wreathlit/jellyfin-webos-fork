@@ -27,7 +27,6 @@
     var parsePositiveInteger = webOSPatchRuntime.parsePositiveInteger;
     var toArray = webOSPatchRuntime.toArray;
     var createManagedObserver = webOSPatchRuntime.createManagedObserver;
-    var elementMatchesSelector = webOSPatchRuntime.elementMatchesSelector;
     var webOSFeatureRegistry = webOSPatchRuntime.get('core.features');
     var parseStoredNumber = webOSFeatureRegistry.parseStoredNumber;
     var webOSMediaStreams = webOSPatchRuntime.get('core.mediaStreams');
@@ -38,6 +37,8 @@
     var webOSSubtitleScriptPatches = webOSPatchRuntime.get('subtitles.scriptPatches');
     var webOSPointerFirstClick = webOSPatchRuntime.get('ui.pointerFirstClick');
     var webOSHeaderPin = webOSPatchRuntime.get('ui.headerPin');
+    var webOSQualityMenu = webOSPatchRuntime.get('ui.qualityMenu');
+    var webOSSettingsInjection = webOSPatchRuntime.get('ui.settingsInjection');
 
     debugLog('WebOS adapter');
     var PlaybackState = {
@@ -48,9 +49,6 @@
     var playbackState = PlaybackState.IDLE;
     var exitToIdleTimer = null;
     var EXIT_TO_IDLE_TIMEOUT = 2000;
-    var qualityMenuPatchTimer = null;
-    var QUALITY_MENU_EXTRA_BITRATES = [120000000, 100000000, 95000000, 80000000];
-    var QUALITY_MENU_LEGACY_CAP_BITRATE = 60000000;
     var PLAYBACK_INFO_MAX_BITRATE_PARAM = 'MaxStreamingBitrate';
     var PLAYBACK_START_MAX_BITRATE_FORCE_WINDOW_MS = 15000;
     // How long after a playback start the script interceptor still treats an
@@ -72,19 +70,7 @@
     // window arms, so localStorage is not read on every PlaybackInfo request.
     // Re-read at every (re-)arm, when a settings-page change could surface.
     var storedConcreteQualityPickAtArm = false;
-    var settingsInjectionInitialized = false;
-    var settingsInjectionObserverRecheckTimer = null;
-    // A route change can precede the settings DOM being rendered; re-evaluate
-    // once after this delay so the observer is not gated off a stale snapshot.
-    var SETTINGS_INJECTION_ROUTE_RECHECK_MS = 750;
-    var settingsEnsureTimer = null;
-    var settingsEnsureScheduled = false;
-    var settingsEnsureAttemptsLeft = 0;
-    var settingsEnsureLastRunTs = 0;
     var hdrSettingsPersistTimer = null;
-    var SETTINGS_INJECTION_RETRY_DELAY = 250;
-    var SETTINGS_INJECTION_MAX_RETRIES = 20;
-    var SETTINGS_INJECTION_MUTATION_DELAY = 200;
     var HDR_SETTINGS_PERSIST_DELAY = 500;
     var ASS_RENDER_AHEAD_LIMIT_MIB = 0;
     var ASS_TIME_SYNC_BACKWARD_TOLERANCE_SECONDS = 0.03;
@@ -476,7 +462,7 @@
         // nothing for this body-wide subtree observer to find outside playback.
         // It used to be switched on and never off, leaving its per-mutation
         // querySelectorAll running while the user browsed the library.
-        setQualityMenuObserverEnabled(nextState === PlaybackState.PLAYING);
+        webOSQualityMenu.setObserverEnabled(nextState === PlaybackState.PLAYING);
         hdrUiInfoObserver.setEnabled(nextState === PlaybackState.PLAYING && playbackDynamicRange === 'unknown');
         if (nextState === PlaybackState.PLAYING && previousState !== PlaybackState.PLAYING) {
             startPlaybackStartMaxBitrateForce('playback-start');
@@ -1455,13 +1441,6 @@
         }
     }
 
-    function removeLegacyPgsSettingsGroup() {
-        var group = document.querySelector('.webos-settings-group-pgs');
-        if (group && group.parentNode) {
-            group.parentNode.removeChild(group);
-        }
-    }
-
     function setPgsRendererBackend(backend, reason, source) {
         if (!backend || backend === 'unknown') {
             return;
@@ -1497,8 +1476,8 @@
         debugLog('Detected PGS renderer backend:', backend, reason || 'script');
 
         if (!shouldShowLegacyPgsFeatures()) {
-            removeLegacyPgsSettingsGroup();
-            scheduleSettingsEnsureControls(true);
+            webOSSettingsInjection.removeLegacyPgsGroup();
+            webOSSettingsInjection.scheduleEnsureControls(true);
         }
     }
 
@@ -2228,1104 +2207,6 @@
             patchedTerminate.__webOsOriginalTerminate = originalTerminate;
             window.Worker.prototype.terminate = patchedTerminate;
         }
-    }
-
-    function createWebOSCheckboxControlContainer(checkboxClassName, title, description) {
-        var container = document.createElement('div');
-        container.className = 'checkboxContainer checkboxContainer-withDescription webos-settings-control';
-        container.innerHTML = '<label>' +
-            '<input type="checkbox" is="emby-checkbox" class="' + checkboxClassName + '" />' +
-            '<span>' + title + '</span>' +
-            '</label>' +
-            '<div class="fieldDescription checkboxFieldDescription">' + description + '</div>';
-        return container;
-    }
-
-    function createHdrUiDimControlContainer() {
-        var container = document.createElement('div');
-        container.className = 'checkboxContainer checkboxContainer-withDescription webos-hdr-ui-dim-control';
-        container.innerHTML = '<label class="webos-hdr-ui-dim-header">' +
-            '<span>' + hdrUiDimDef.title + '</span>' +
-            '<span class="webos-hdr-ui-dim-value"></span>' +
-            '</label>' +
-            '<div class="webos-hdr-ui-dim-slider-wrap">' +
-            '<input type="range" class="webosHdrUiDimSlider" min="' + HDR_UI_DIM_MIN_PERCENT.toString() + '" max="' + HDR_UI_DIM_MAX_PERCENT.toString() + '" step="1" />' +
-            '</div>' +
-            '<div class="fieldDescription checkboxFieldDescription">' +
-            hdrUiDimDef.description +
-            '</div>';
-        return container;
-    }
-
-    function createHdrSubtitleOpacityControlContainer() {
-        var container = document.createElement('div');
-        container.className = 'checkboxContainer checkboxContainer-withDescription webos-hdr-ui-dim-control webos-hdr-subtitle-opacity-control';
-        container.innerHTML = '<label class="webos-hdr-ui-dim-header">' +
-            '<span>' + hdrSubtitleOpacityDef.title + '</span>' +
-            '<span class="webos-hdr-subtitle-opacity-value"></span>' +
-            '</label>' +
-            '<div class="webos-hdr-ui-dim-slider-wrap">' +
-            '<input type="range" class="webosHdrSubtitleOpacitySlider" min="' + HDR_SUBTITLE_MIN_OPACITY_PERCENT.toString() + '" max="' + HDR_SUBTITLE_MAX_OPACITY_PERCENT.toString() + '" step="1" />' +
-            '</div>' +
-            '<div class="fieldDescription checkboxFieldDescription">' +
-            hdrSubtitleOpacityDef.description +
-            '</div>';
-        return container;
-    }
-
-    function findParentByClass(element, className) {
-        var current = element;
-        while (current) {
-            if (current.classList && current.classList.contains(className)) {
-                return current;
-            }
-            current = current.parentNode;
-        }
-        return null;
-    }
-
-    function getControlContainerBySelector(selector) {
-        var element = document.querySelector(selector);
-        if (!element) {
-            return null;
-        }
-        return findParentByClass(element, 'checkboxContainer');
-    }
-
-    function getNearestControlContainer(element) {
-        if (!element) {
-            return null;
-        }
-
-        return findParentByClass(element, 'checkboxContainer')
-            || findParentByClass(element, 'selectContainer')
-            || element;
-    }
-
-    var PLAYBACK_SETTINGS_ANCHOR_SELECTORS = [
-        '.fldEnableDts',
-        '.chkEnableDts',
-        '.fldEnableTrueHd',
-        '.chkEnableTrueHd',
-        '#selectPreferredTranscodeVideoCodec',
-        '#selectAllowedAudioChannels',
-        '.selectVideoInNetworkQuality',
-        '.selectVideoInternetQuality'
-    ];
-    var PLAYBACK_SETTINGS_ANCHOR_SELECTOR = PLAYBACK_SETTINGS_ANCHOR_SELECTORS.join(',');
-
-    function getPlaybackSettingsAnchor() {
-        for (var i = 0; i < PLAYBACK_SETTINGS_ANCHOR_SELECTORS.length; i++) {
-            var anchor = getNearestControlContainer(document.querySelector(PLAYBACK_SETTINGS_ANCHOR_SELECTORS[i]));
-            if (anchor) {
-                return anchor;
-            }
-        }
-        return null;
-    }
-
-    function isValidPlaybackSettingsRoot(candidate, selector) {
-        if (!candidate || candidate === document.body || !candidate.querySelector) {
-            return false;
-        }
-
-        return !!(candidate.querySelector(selector)
-            && candidate.querySelectorAll('.checkboxContainer,.selectContainer,.inputContainer').length >= 3);
-    }
-
-    function getPlaybackSettingsRoot(settingsAnchor) {
-        var anchorContainer = getNearestControlContainer(settingsAnchor);
-        var selector = PLAYBACK_SETTINGS_ANCHOR_SELECTOR;
-        var current = anchorContainer ? anchorContainer.parentNode : settingsAnchor && settingsAnchor.parentNode;
-        var fallbackRoot = null;
-        while (current && current !== document.body) {
-            if (current.querySelector && current.querySelector(selector)) {
-                if (!fallbackRoot) {
-                    fallbackRoot = current;
-                }
-                if (isValidPlaybackSettingsRoot(current, selector)) {
-                    return current;
-                }
-            }
-            current = current.parentNode;
-        }
-
-        return fallbackRoot;
-    }
-
-    function createWebOSSettingsRoot() {
-        var root = document.createElement('div');
-        root.className = 'webos-settings-section-root';
-        return root;
-    }
-
-    function ensureWebOSSettingsRootHeading(root) {
-        var heading = root.querySelector('.webos-settings-main-title');
-        if (!heading) {
-            heading = document.createElement('h2');
-            heading.className = 'webos-settings-main-title';
-            heading.textContent = 'webOS playback fixes';
-        }
-        if (root.firstChild !== heading) {
-            root.insertBefore(heading, root.firstChild);
-        }
-    }
-
-    function ensureWebOSSettingsRoot(settingsAnchor) {
-        var playbackSettingsRoot = getPlaybackSettingsRoot(settingsAnchor);
-        if (!playbackSettingsRoot) {
-            removeWebOSSettingsRoot();
-            return null;
-        }
-
-        var root = document.querySelector('.webos-settings-section-root') || createWebOSSettingsRoot();
-        if (root.parentNode !== playbackSettingsRoot || root.nextSibling) {
-            playbackSettingsRoot.appendChild(root);
-        }
-        ensureWebOSSettingsRootHeading(root);
-        return root;
-    }
-
-    function removeWebOSSettingsRoot() {
-        var root = document.querySelector('.webos-settings-section-root');
-        if (root && root.parentNode) {
-            root.parentNode.removeChild(root);
-        }
-    }
-
-    function ensureWebOSSettingsGroup(root, groupClassName, title) {
-        var group = root.querySelector('.' + groupClassName);
-        if (!group) {
-            group = document.createElement('div');
-            group.className = 'webos-settings-group ' + groupClassName;
-            var heading = document.createElement('h3');
-            heading.className = 'webos-settings-group-title';
-            heading.textContent = title;
-            group.appendChild(heading);
-        }
-        if (group.parentNode !== root) {
-            root.appendChild(group);
-        }
-        return group;
-    }
-
-    function appendControlToGroup(group, control) {
-        if (group && control && control.parentNode !== group) {
-            group.appendChild(control);
-        }
-    }
-
-    function updateHdrUiDimControlDisplay(container) {
-        if (!container) {
-            return;
-        }
-
-        var slider = container.querySelector('.webosHdrUiDimSlider');
-        var valueLabel = container.querySelector('.webos-hdr-ui-dim-value');
-        var sliderValue = brightnessToPercent(hdrUiDimBrightness).toString();
-        var displayValue = formatHdrUiDimPercentage(hdrUiDimBrightness);
-
-        if (slider) {
-            slider.value = sliderValue;
-        }
-        if (valueLabel) {
-            valueLabel.textContent = displayValue;
-        }
-    }
-
-    function updateHdrSubtitleOpacityControlDisplay(container) {
-        if (!container) {
-            return;
-        }
-
-        var slider = container.querySelector('.webosHdrSubtitleOpacitySlider');
-        var valueLabel = container.querySelector('.webos-hdr-subtitle-opacity-value');
-        var sliderValue = opacityToPercent(hdrSubtitleOpacity).toString();
-        var displayValue = formatHdrSubtitleOpacityPercentage(hdrSubtitleOpacity);
-
-        if (slider) {
-            slider.value = sliderValue;
-        }
-        if (valueLabel) {
-            valueLabel.textContent = displayValue;
-        }
-    }
-
-    function initializeHdrSlider(container, config) {
-        if (!container) {
-            return;
-        }
-
-        var slider = container.querySelector(config.sliderClass);
-        if (!slider) {
-            return;
-        }
-
-        if (slider.getAttribute('data-webos-init') !== 'true') {
-            slider.addEventListener('input', function () {
-                config.setValue(slider.value, false);
-                schedulePersistedHdrSettingsSave();
-                config.updateDisplay(container);
-            });
-            slider.addEventListener('change', function () {
-                config.setValue(slider.value, true);
-                config.updateDisplay(container);
-            });
-            slider.addEventListener('blur', function () {
-                flushPersistedHdrSettingsSave();
-            });
-            slider.addEventListener('pointerup', function () {
-                flushPersistedHdrSettingsSave();
-            });
-            slider.addEventListener('keyup', function () {
-                flushPersistedHdrSettingsSave();
-            });
-            slider.setAttribute('data-webos-init', 'true');
-        }
-
-        config.updateDisplay(container);
-    }
-
-    function initializeHdrUiDimControl(container) {
-        initializeHdrSlider(container, {
-            sliderClass: '.webosHdrUiDimSlider',
-            setValue: function (value, isFinal) {
-                setHdrUiDimBrightness(
-                    percentToBrightness(value),
-                    isFinal ? 'settings-slider-change' : 'settings-slider-input',
-                    isFinal
-                );
-            },
-            updateDisplay: updateHdrUiDimControlDisplay
-        });
-    }
-
-    function initializeHdrSubtitleOpacityControl(container) {
-        initializeHdrSlider(container, {
-            sliderClass: '.webosHdrSubtitleOpacitySlider',
-            setValue: function (value, isFinal) {
-                setHdrSubtitleOpacity(
-                    percentToOpacity(value),
-                    isFinal ? 'settings-opacity-slider-change' : 'settings-opacity-slider-input',
-                    isFinal
-                );
-            },
-            updateDisplay: updateHdrSubtitleOpacityControlDisplay
-        });
-    }
-
-    function getNativeVideoQualitySelects() {
-        var result = [];
-        var seen = [];
-        var nodes = document.querySelectorAll('.selectVideoInNetworkQuality,.selectVideoInternetQuality');
-
-        for (var i = 0; i < nodes.length; i++) {
-            var node = nodes[i];
-            var select = node && node.tagName && node.tagName.toLowerCase() === 'select'
-                ? node
-                : node && node.querySelector ? node.querySelector('select') : null;
-            if (!select || seen.indexOf(select) !== -1) {
-                continue;
-            }
-            seen.push(select);
-            result.push(select);
-        }
-
-        return result;
-    }
-
-    function hasClassInAncestry(element, className) {
-        var current = element;
-        while (current && current.nodeType === 1) {
-            if (current.classList && current.classList.contains(className)) {
-                return true;
-            }
-            current = current.parentNode;
-        }
-        return false;
-    }
-
-    function getStoredNativeVideoQualityValue(select) {
-        if (!select || !window.localStorage) {
-            return null;
-        }
-
-        var key = null;
-        if (hasClassInAncestry(select, 'selectVideoInNetworkQuality')) {
-            key = 'maxbitrate-Video-true';
-        } else if (hasClassInAncestry(select, 'selectVideoInternetQuality')) {
-            key = 'maxbitrate-Video-false';
-        }
-
-        if (!key) {
-            return null;
-        }
-
-        try {
-            var value = localStorage.getItem(key);
-            return parsePositiveInteger(value) > 0 ? value : null;
-        } catch (error) {
-            return null;
-        }
-    }
-
-    function addNativeBitrateSelectOption(select, bitrate) {
-        if (!select || !bitrate) {
-            return false;
-        }
-
-        var value = bitrate.toString();
-        for (var i = 0; i < select.options.length; i++) {
-            if (select.options[i].value === value) {
-                return false;
-            }
-        }
-
-        var option = document.createElement('option');
-        option.value = value;
-        option.textContent = formatMbpsLabel(bitrate);
-        option.setAttribute('data-webos-added', 'true');
-
-        var insertBefore = null;
-        for (var j = 0; j < select.options.length; j++) {
-            var optionBitrate = parsePositiveInteger(select.options[j].value);
-            if (optionBitrate > 0 && optionBitrate < bitrate) {
-                insertBefore = select.options[j];
-                break;
-            }
-        }
-
-        select.insertBefore(option, insertBefore);
-        return true;
-    }
-
-    function selectHasOptionValue(select, value) {
-        if (!select || value === null || value === undefined) {
-            return false;
-        }
-
-        var normalizedValue = value.toString();
-        for (var i = 0; i < select.options.length; i++) {
-            if (select.options[i].value === normalizedValue) {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-    function patchNativeVideoQualitySelects() {
-        var selects = getNativeVideoQualitySelects();
-        var changed = false;
-
-        for (var i = 0; i < selects.length; i++) {
-            var select = selects[i];
-            var patchedBefore = select.getAttribute('data-webos-quality-patched') === 'true';
-            var storedValue = getStoredNativeVideoQualityValue(select);
-            var currentValue = select.value;
-            var addedForSelect = false;
-
-            for (var j = 0; j < QUALITY_MENU_EXTRA_BITRATES.length; j++) {
-                if (addNativeBitrateSelectOption(select, QUALITY_MENU_EXTRA_BITRATES[j])) {
-                    changed = true;
-                    addedForSelect = true;
-                }
-            }
-
-            if (storedValue
-                && selectHasOptionValue(select, storedValue)
-                && (!patchedBefore || addedForSelect || !currentValue || currentValue === storedValue)) {
-                select.value = storedValue;
-            } else if (currentValue && selectHasOptionValue(select, currentValue)) {
-                select.value = currentValue;
-            }
-            select.setAttribute('data-webos-quality-patched', 'true');
-        }
-
-        return changed;
-    }
-
-    function ensureWebOSSettingsControls() {
-        patchNativeVideoQualitySelects();
-
-        var settingsAnchor = getPlaybackSettingsAnchor();
-        if (!settingsAnchor) {
-            removeWebOSSettingsRoot();
-            return false;
-        }
-
-        var settingsRoot = ensureWebOSSettingsRoot(settingsAnchor);
-        if (!settingsRoot) {
-            return false;
-        }
-
-        var hdrGroup = ensureWebOSSettingsGroup(settingsRoot, 'webos-settings-group-hdr', 'webOS HDR UI');
-        var showLegacyPgsFeatures = shouldShowLegacyPgsFeatures();
-        if (!showLegacyPgsFeatures) {
-            removeLegacyPgsSettingsGroup();
-        }
-        var checkboxGroups = {
-            audio: ensureWebOSSettingsGroup(settingsRoot, 'webos-settings-group-audio', 'webOS audio'),
-            ass: ensureWebOSSettingsGroup(settingsRoot, 'webos-settings-group-ass', 'webOS ASS subtitles'),
-            pgs: showLegacyPgsFeatures
-                ? ensureWebOSSettingsGroup(settingsRoot, 'webos-settings-group-pgs', 'webOS PGS subtitles')
-                : null,
-            diagnostics: ensureWebOSSettingsGroup(settingsRoot, 'webos-settings-group-diagnostics', 'webOS diagnostics')
-        };
-
-        var hdrDimContainer = getControlContainerBySelector('.webosHdrUiDimSlider');
-        var hdrSubtitleOpacityContainer = getControlContainerBySelector('.webosHdrSubtitleOpacitySlider');
-
-        if (!hdrDimContainer) {
-            hdrDimContainer = createHdrUiDimControlContainer();
-        }
-        appendControlToGroup(hdrGroup, hdrDimContainer);
-
-        if (!hdrSubtitleOpacityContainer) {
-            hdrSubtitleOpacityContainer = createHdrSubtitleOpacityControlContainer();
-        }
-        appendControlToGroup(hdrGroup, hdrSubtitleOpacityContainer);
-
-        // Both control creation and event wiring walk core.features via
-        // BOOLEAN_FEATURE_ACCESSORS so adding a boolean feature in one place
-        // automatically renders, persists, and broadcasts it.
-        forEachBooleanFeature(function (definition, accessor) {
-            var group = checkboxGroups[definition.group];
-            if (!group || !accessor.checkboxClass) {
-                return;
-            }
-
-            var selector = '.' + accessor.checkboxClass;
-            var container = getControlContainerBySelector(selector);
-            if (!container) {
-                container = createWebOSCheckboxControlContainer(
-                    accessor.checkboxClass,
-                    definition.title,
-                    definition.description
-                );
-            }
-            appendControlToGroup(group, container);
-
-            var checkbox = container.querySelector ? container.querySelector(selector) : document.querySelector(selector);
-            if (!checkbox) {
-                return;
-            }
-
-            checkbox.checked = !!accessor.get();
-            if (checkbox.getAttribute('data-webos-init') === 'true') {
-                return;
-            }
-
-            checkbox.addEventListener('change', function () {
-                applyBooleanFeature(accessor, checkbox.checked, 'settings-page');
-            });
-            checkbox.setAttribute('data-webos-init', 'true');
-        });
-
-        initializeHdrUiDimControl(hdrDimContainer);
-        initializeHdrSubtitleOpacityControl(hdrSubtitleOpacityContainer);
-        return true;
-    }
-
-    function runScheduledSettingsEnsure() {
-        settingsEnsureTimer = null;
-        settingsEnsureScheduled = false;
-        settingsEnsureLastRunTs = Date.now();
-        var hasPlaybackSettingsAnchor = ensureWebOSSettingsControls();
-
-        // Readiness comes from the same table: a control the registry knows
-        // about but the retry loop does not would make runScheduledSettingsEnsure
-        // retry its full budget on every visit to the settings page.
-        var legacyPgsVisible = shouldShowLegacyPgsFeatures();
-        var checkboxesReady = true;
-        forEachBooleanFeature(function (definition, accessor) {
-            if (!accessor.checkboxClass) {
-                return;
-            }
-            if (!legacyPgsVisible && definition.group === 'pgs') {
-                return;
-            }
-            if (!document.querySelector('.' + accessor.checkboxClass)) {
-                checkboxesReady = false;
-            }
-        });
-
-        if (checkboxesReady
-            && document.querySelector('.webosHdrUiDimSlider')
-            && document.querySelector('.webosHdrSubtitleOpacitySlider')) {
-            settingsEnsureAttemptsLeft = 0;
-            return;
-        }
-
-        if (hasPlaybackSettingsAnchor && settingsEnsureAttemptsLeft > 0) {
-            settingsEnsureAttemptsLeft--;
-            scheduleSettingsEnsureControls(false, SETTINGS_INJECTION_RETRY_DELAY);
-        }
-    }
-
-    function clearScheduledSettingsEnsure() {
-        if (settingsEnsureTimer) {
-            clearTimeout(settingsEnsureTimer);
-            settingsEnsureTimer = null;
-        }
-        settingsEnsureScheduled = false;
-        settingsEnsureAttemptsLeft = 0;
-    }
-
-    function scheduleSettingsEnsureControls(resetAttempts, delay) {
-        if (resetAttempts) {
-            settingsEnsureAttemptsLeft = SETTINGS_INJECTION_MAX_RETRIES;
-        }
-
-        if (settingsEnsureScheduled) {
-            return;
-        }
-
-        var requestedDelay = typeof delay === 'number' ? delay : SETTINGS_INJECTION_MUTATION_DELAY;
-        if (!resetAttempts && requestedDelay < SETTINGS_INJECTION_MUTATION_DELAY) {
-            requestedDelay = SETTINGS_INJECTION_MUTATION_DELAY;
-        }
-        var elapsedSinceLastRun = Date.now() - settingsEnsureLastRunTs;
-        if (!resetAttempts && elapsedSinceLastRun >= 0 && elapsedSinceLastRun < SETTINGS_INJECTION_MUTATION_DELAY) {
-            requestedDelay = Math.max(requestedDelay, SETTINGS_INJECTION_MUTATION_DELAY - elapsedSinceLastRun);
-        }
-
-        settingsEnsureScheduled = true;
-        settingsEnsureTimer = setTimeout(runScheduledSettingsEnsure, requestedDelay);
-    }
-
-    function isLikelyPlaybackSettingsRoute() {
-        var locationText = '';
-        if (window.location) {
-            locationText = [
-                window.location.hash || '',
-                window.location.pathname || '',
-                window.location.search || ''
-            ].join(' ').toLowerCase();
-        }
-        return locationText.indexOf('settings') !== -1 || locationText.indexOf('playback') !== -1;
-    }
-
-    function hasPlaybackSettingsDom() {
-        // Jellyfin Web caches views rather than unmounting them -- viewManager
-        // adds a 'hide' class to the one being left -- so a settings page
-        // visited once kept this true, and the body-wide injection observer
-        // enabled, for every page visited afterwards. Only a visible anchor
-        // counts.
-        var anchor = getPlaybackSettingsAnchor();
-        return !!anchor && !hasClassInAncestry(anchor, 'hide');
-    }
-
-    function isPlaybackSettingsMutationNode(node) {
-        if (!node || node.nodeType !== 1) {
-            return false;
-        }
-
-        if (elementMatchesSelector(node, PLAYBACK_SETTINGS_ANCHOR_SELECTOR)) {
-            return true;
-        }
-
-        return !!(node.querySelector && node.querySelector(PLAYBACK_SETTINGS_ANCHOR_SELECTOR));
-    }
-
-    function mutationListHasPlaybackSettingsNode(mutations) {
-        if (!mutations) {
-            return false;
-        }
-
-        for (var i = 0; i < mutations.length; i++) {
-            var addedNodes = mutations[i].addedNodes;
-            for (var j = 0; j < addedNodes.length; j++) {
-                if (isPlaybackSettingsMutationNode(addedNodes[j])) {
-                    return true;
-                }
-            }
-        }
-
-        return false;
-    }
-
-    function isWebOSSettingsRootNode(node) {
-        return !!(node
-            && node.nodeType === 1
-            && node.classList
-            && node.classList.contains('webos-settings-section-root'));
-    }
-
-    function nodeContainsWebOSSettingsRoot(node) {
-        return !!(node
-            && node.nodeType === 1
-            && node.querySelector
-            && node.querySelector('.webos-settings-section-root'));
-    }
-
-    function mutationListTouchesWebOSSettingsRoot(mutations) {
-        if (!mutations) {
-            return false;
-        }
-
-        for (var i = 0; i < mutations.length; i++) {
-            var mutation = mutations[i];
-            if (isWebOSSettingsRootNode(mutation.target) || nodeContainsWebOSSettingsRoot(mutation.target)) {
-                return true;
-            }
-            for (var j = 0; j < mutation.addedNodes.length; j++) {
-                if (isWebOSSettingsRootNode(mutation.addedNodes[j]) || nodeContainsWebOSSettingsRoot(mutation.addedNodes[j])) {
-                    return true;
-                }
-            }
-            for (var k = 0; k < mutation.removedNodes.length; k++) {
-                if (isWebOSSettingsRootNode(mutation.removedNodes[k]) || nodeContainsWebOSSettingsRoot(mutation.removedNodes[k])) {
-                    return true;
-                }
-            }
-        }
-
-        return false;
-    }
-
-    function isInsideWebOSSettingsRoot(node) {
-        var current = node && node.nodeType === 1 ? node : node && node.parentNode;
-        while (current) {
-            if (current.classList && current.classList.contains('webos-settings-section-root')) {
-                return true;
-            }
-            current = current.parentNode;
-        }
-        return false;
-    }
-
-    function mutationListOnlyTouchesWebOSSettingsRoot(mutations) {
-        if (!mutations || !mutations.length) {
-            return false;
-        }
-
-        for (var i = 0; i < mutations.length; i++) {
-            var mutation = mutations[i];
-            if (!isInsideWebOSSettingsRoot(mutation.target)) {
-                return false;
-            }
-            // mutation.target is already guaranteed inside the settings root by the check
-            // above; an in-root element with a parent only ever gains/loses in-root nodes.
-            if (mutation.target && mutation.target.nodeType === 1
-                && mutation.target.parentNode) {
-                continue;
-            }
-            for (var j = 0; j < mutation.addedNodes.length; j++) {
-                if (!isInsideWebOSSettingsRoot(mutation.addedNodes[j])) {
-                    return false;
-                }
-            }
-            for (var k = 0; k < mutation.removedNodes.length; k++) {
-                if (!isInsideWebOSSettingsRoot(mutation.removedNodes[k])) {
-                    return false;
-                }
-            }
-        }
-
-        return true;
-    }
-
-    function shouldScheduleSettingsInjectionFromMutations(mutations) {
-        if (mutationListOnlyTouchesWebOSSettingsRoot(mutations)) {
-            return false;
-        }
-
-        if (mutationListHasPlaybackSettingsNode(mutations) || mutationListTouchesWebOSSettingsRoot(mutations)) {
-            return true;
-        }
-
-        return false;
-    }
-
-    // Was hand-rolled create/observe/disconnect/active bookkeeping, duplicated
-    // from two other observers in this file with small differences that had
-    // crept in. createManagedObserver already expressed all of it.
-    var settingsInjectionObserver = createManagedObserver({
-        handler: function (mutations) {
-            if (shouldScheduleSettingsInjectionFromMutations(mutations)) {
-                scheduleSettingsEnsureControls(false);
-            }
-        },
-        onEnabled: function () {
-            scheduleSettingsEnsureControls(true);
-        },
-        onDisabled: function () {
-            clearScheduledSettingsEnsure();
-        }
-    });
-
-    function setSettingsInjectionObserverEnabled(enabled) {
-        settingsInjectionObserver.setEnabled(enabled);
-    }
-
-    // The route hooks below already fire on every navigation, but this used to
-    // pass true unconditionally, so a body-wide childList+subtree observer ran
-    // for the whole session and every library scroll paid its selector matching.
-    // Gate it on the settings route instead -- the predicates for exactly this
-    // were already written and simply never wired up.
-    function refreshSettingsInjectionObserverState() {
-        setSettingsInjectionObserverEnabled(isLikelyPlaybackSettingsRoute() || hasPlaybackSettingsDom());
-    }
-
-    // A route change can land before jellyfin-web has rendered the settings DOM,
-    // and with the observer off nothing else would notice it appear. Re-check
-    // once shortly after navigating so the injection is not missed.
-    function scheduleSettingsInjectionObserverRecheck() {
-        refreshSettingsInjectionObserverState();
-        if (settingsInjectionObserverRecheckTimer) {
-            clearTimeout(settingsInjectionObserverRecheckTimer);
-        }
-        settingsInjectionObserverRecheckTimer = setTimeout(function () {
-            settingsInjectionObserverRecheckTimer = null;
-            refreshSettingsInjectionObserverState();
-        }, SETTINGS_INJECTION_ROUTE_RECHECK_MS);
-    }
-
-    function initWebOSSettingsInjection() {
-        if (settingsInjectionInitialized || !window.MutationObserver) {
-            return;
-        }
-        settingsInjectionInitialized = true;
-
-        window.addEventListener('hashchange', function () {
-            scheduleSettingsInjectionObserverRecheck();
-        });
-        window.addEventListener('popstate', function () {
-            scheduleSettingsInjectionObserverRecheck();
-        });
-        if (window.history) {
-            ['pushState', 'replaceState'].forEach(function (methodName) {
-                var originalMethod = window.history[methodName];
-                if (!originalMethod || originalMethod.__webOsSettingsRouteHooked) {
-                    return;
-                }
-
-                window.history[methodName] = function () {
-                    var result = originalMethod.apply(this, arguments);
-                    setTimeout(scheduleSettingsInjectionObserverRecheck, 0);
-                    return result;
-                };
-                window.history[methodName].__webOsSettingsRouteHooked = true;
-            });
-        }
-
-        scheduleSettingsInjectionObserverRecheck();
-    }
-
-    function formatMbpsLabel(bitrate) {
-        var mbps = (bitrate / 1000000);
-        if (mbps % 1 === 0) {
-            return mbps.toString() + ' Mbps';
-        }
-        return mbps.toFixed(1) + ' Mbps';
-    }
-
-    function createBitrateOptionButton(templateButton, bitrate) {
-        var button = templateButton.cloneNode(true);
-        button.removeAttribute('id');
-        button.removeAttribute('aria-checked');
-        button.removeAttribute('aria-selected');
-        button.setAttribute('data-id', bitrate.toString());
-        button.setAttribute('data-value', bitrate.toString());
-        button.setAttribute('data-webos-added', 'true');
-        if (button.classList) {
-            button.classList.remove('selected');
-            button.classList.remove('listItem-button-selected');
-            button.classList.remove('actionSheetMenuItem-selected');
-        }
-
-        var textElem = button.querySelector('.actionSheetItemText');
-        if (!textElem) {
-            textElem = button.querySelector('[class*="ItemText"]') || button.querySelector('[class*="itemText"]');
-        }
-        if (textElem) {
-            textElem.textContent = formatMbpsLabel(bitrate);
-        } else {
-            button.textContent = formatMbpsLabel(bitrate);
-        }
-
-        var asideElem = button.querySelector('.actionSheetItemAsideText');
-        if (asideElem) {
-            asideElem.textContent = '';
-        }
-
-        var iconElem = button.querySelector('.actionsheetMenuItemIcon');
-        if (iconElem) {
-            iconElem.style.visibility = 'hidden';
-            iconElem.classList.remove('check');
-        }
-
-        return button;
-    }
-
-    function closestActionSheet(node) {
-        while (node && node.nodeType === 1) {
-            if (node.classList && node.classList.contains('actionSheet')) {
-                return node;
-            }
-            node = node.parentNode;
-        }
-        return null;
-    }
-
-    function getActionSheetMenuItems(dialog) {
-        var scroller = dialog.querySelector('.actionSheetScroller');
-        if (!scroller) {
-            return [];
-        }
-
-        return scroller.querySelectorAll('.actionSheetMenuItem');
-    }
-
-    function getBitrateFromText(text) {
-        var match = /(\d+(?:\.\d+)?)\s*(m(?:bps|bit\/s|b\/s)|k(?:bps|bit\/s|b\/s))/i.exec(text);
-        if (!match) {
-            return 0;
-        }
-
-        var value = parseFloat(match[1]);
-        if (isNaN(value) || value <= 0) {
-            return 0;
-        }
-
-        return match[2].charAt(0).toLowerCase() === 'm' ? Math.round(value * 1000000) : Math.round(value * 1000);
-    }
-
-    function getMenuItemVisibleText(item) {
-        return [
-            item.textContent || '',
-            item.getAttribute('aria-label') || '',
-            item.getAttribute('title') || ''
-        ].join(' ');
-    }
-
-    function getMenuItemBitrate(item) {
-        var textBitrate = getBitrateFromText(getMenuItemVisibleText(item));
-        if (textBitrate > 0) {
-            return textBitrate;
-        }
-
-        if (item.getAttribute('data-webos-added') !== 'true') {
-            return 0;
-        }
-
-        var candidates = [
-            item.getAttribute('data-id'),
-            item.getAttribute('data-value'),
-            item.getAttribute('value')
-        ];
-
-        for (var i = 0; i < candidates.length; i++) {
-            var bitrate = parsePositiveInteger(candidates[i]);
-            if (bitrate > 0) {
-                return bitrate;
-            }
-        }
-
-        return 0;
-    }
-
-    // Recognising a quality menu and deciding whether it is worth padding with
-    // extra options are two different questions. Jellyfin Web derives the menu
-    // from the source resolution, so a 720p source tops out well below the
-    // legacy 60 Mbps cap: such a menu is still a quality menu whose selection
-    // must be honored, it just has nothing to extend.
-    function getBitrateActionSheetInfo(menuItems) {
-        var bitrateItemCount = 0;
-        var hasHighBitrateCap = false;
-        var hasBitrateText = false;
-
-        for (var i = 0; i < menuItems.length; i++) {
-            var bitrate = getMenuItemBitrate(menuItems[i]);
-            if (bitrate <= 0) {
-                continue;
-            }
-
-            bitrateItemCount++;
-            if (bitrate >= QUALITY_MENU_LEGACY_CAP_BITRATE) {
-                hasHighBitrateCap = true;
-            }
-
-            if (getBitrateFromText(getMenuItemVisibleText(menuItems[i])) > 0) {
-                hasBitrateText = true;
-            }
-        }
-
-        return {
-            isBitrateSheet: bitrateItemCount >= 2 && hasBitrateText,
-            hasHighBitrateCap: hasHighBitrateCap
-        };
-    }
-
-    function findBitrateInsertBefore(parent, bitrate) {
-        if (!parent) {
-            return null;
-        }
-
-        for (var i = 0; i < parent.children.length; i++) {
-            var child = parent.children[i];
-            if (!child.classList || !child.classList.contains('actionSheetMenuItem')) {
-                continue;
-            }
-
-            var childBitrate = getMenuItemBitrate(child);
-            if (childBitrate > 0 && childBitrate < bitrate) {
-                return child;
-            }
-        }
-
-        return null;
-    }
-
-    function patchQualityActionSheet(dialog) {
-        if (!dialog) {
-            return false;
-        }
-        if (dialog.getAttribute('data-webos-bitrate-patched') === 'true') {
-            return false;
-        }
-
-        var menuItems = getActionSheetMenuItems(dialog);
-        if (!menuItems || !menuItems.length) {
-            return false;
-        }
-
-        var sheetInfo = getBitrateActionSheetInfo(menuItems);
-        if (!sheetInfo.isBitrateSheet) {
-            return false;
-        }
-
-        // Hook the click on every quality menu, including ones with nothing to
-        // extend. markQualitySelected is the only thing that ends the
-        // playback-start bitrate force, so gating this on hasHighBitrateCap
-        // meant an in-player downgrade on a 720p-or-lower source was silently
-        // re-raised for the rest of the force window — exactly the buffering
-        // case the user was trying to fix.
-        if (dialog.getAttribute('data-webos-quality-click-hooked') !== 'true') {
-            dialog.addEventListener('click', function (event) {
-                var item = event && event.target ? event.target : null;
-                while (item && item !== dialog
-                    && (!item.classList || !item.classList.contains('actionSheetMenuItem'))) {
-                    item = item.parentNode;
-                }
-                var selectedItem = item && item !== dialog ? item : null;
-                if (selectedItem) {
-                    markQualitySelected(getMenuItemBitrate(selectedItem), 'action-sheet');
-                }
-            }, true);
-            dialog.setAttribute('data-webos-quality-click-hooked', 'true');
-        }
-
-        // Only menus that show the legacy 60 Mbps ceiling get the extra
-        // options; padding a 720p menu with 120 Mbps entries would be nonsense.
-        // Left unmarked so a menu still being populated is reclassified on the
-        // next mutation.
-        if (!sheetInfo.hasHighBitrateCap) {
-            return false;
-        }
-
-        var bitrateIds = {};
-        var templateButton = null;
-        var listParent = null;
-
-        for (var i = 0; i < menuItems.length; i++) {
-            var item = menuItems[i];
-            var bitrate = getMenuItemBitrate(item);
-            if (bitrate > 0) {
-                bitrateIds[bitrate] = true;
-                if (!templateButton) {
-                    templateButton = item;
-                    listParent = item.parentNode;
-                }
-            }
-        }
-
-        if (!templateButton || !listParent) {
-            return false;
-        }
-
-        var added = 0;
-
-        for (var j = 0; j < QUALITY_MENU_EXTRA_BITRATES.length; j++) {
-            var extraBitrate = QUALITY_MENU_EXTRA_BITRATES[j];
-            if (bitrateIds[extraBitrate]) {
-                continue;
-            }
-
-            var extraButton = createBitrateOptionButton(templateButton, extraBitrate);
-            listParent.insertBefore(extraButton, findBitrateInsertBefore(listParent, extraBitrate));
-            bitrateIds[extraBitrate] = true;
-            added++;
-        }
-
-        dialog.setAttribute('data-webos-bitrate-patched', 'true');
-
-        if (added > 0) {
-            debugLog('Added extra bitrate options for local network playback:', added);
-            return true;
-        }
-
-        return false;
-    }
-
-    function patchExistingQualityActionSheets() {
-        var existingDialogs = document.querySelectorAll('.actionSheet');
-        for (var i = 0; i < existingDialogs.length; i++) {
-            patchQualityActionSheet(existingDialogs[i]);
-        }
-    }
-
-    function scheduleQualityActionSheetPatch(delay) {
-        if (qualityMenuPatchTimer) {
-            return;
-        }
-
-        qualityMenuPatchTimer = setTimeout(function () {
-            qualityMenuPatchTimer = null;
-            patchExistingQualityActionSheets();
-        }, typeof delay === 'number' ? delay : 0);
-    }
-
-    var qualityMenuObserver = createManagedObserver({
-        handler: function (mutations) {
-            for (var i = 0; i < mutations.length; i++) {
-                var mutation = mutations[i];
-                if (!mutation.addedNodes || !mutation.addedNodes.length) {
-                    continue;
-                }
-
-                for (var j = 0; j < mutation.addedNodes.length; j++) {
-                    var node = mutation.addedNodes[j];
-                    if (!node || node.nodeType !== 1) {
-                        continue;
-                    }
-
-                    var dialog = closestActionSheet(node);
-                    if (dialog) {
-                        patchQualityActionSheet(dialog);
-                        scheduleQualityActionSheetPatch(80);
-                    }
-
-                    if (node.querySelectorAll) {
-                        var dialogs = node.querySelectorAll('.actionSheet');
-                        for (var k = 0; k < dialogs.length; k++) {
-                            patchQualityActionSheet(dialogs[k]);
-                        }
-                        if (dialogs.length) {
-                            scheduleQualityActionSheetPatch(80);
-                        }
-                    }
-                }
-            }
-        },
-        onEnabled: function () {
-            patchExistingQualityActionSheets();
-        }
-    });
-
-    function setQualityMenuObserverEnabled(enabled) {
-        qualityMenuObserver.setEnabled(enabled);
     }
 
     function clearHdrUiInfoScanTimer() {
@@ -4120,17 +3001,6 @@
         }
     }
 
-    function getHighestKnownBitrateOption() {
-        var maxBitrate = QUALITY_MENU_LEGACY_CAP_BITRATE;
-        for (var i = 0; i < QUALITY_MENU_EXTRA_BITRATES.length; i++) {
-            var candidate = parsePositiveInteger(QUALITY_MENU_EXTRA_BITRATES[i]);
-            if (candidate > maxBitrate) {
-                maxBitrate = candidate;
-            }
-        }
-        return maxBitrate;
-    }
-
     function cloneShallowObject(value) {
         if (!value || typeof value !== 'object') {
             return {};
@@ -4202,7 +3072,7 @@
             && !userSelectedPlaybackQualityInSession
             && !storedConcreteQualityPickAtArm
             && !hasStoredConcreteQualitySelection();
-        var minimumBitrate = shouldForce ? getHighestKnownBitrateOption() : 0;
+        var minimumBitrate = shouldForce ? webOSQualityMenu.getHighestKnownBitrateOption() : 0;
         var patched = webOSPlaybackInfoPatches.enforceMaxBitrateUrl(url, minimumBitrate, PLAYBACK_INFO_MAX_BITRATE_PARAM);
         if (shouldForce) {
             markPlaybackStartMaxBitrateForced(source, patched.targetBitrate);
@@ -5498,7 +4368,7 @@
             // user selection. Leaving them alone does hurt, because Jellyfin
             // Web hardcodes MaxStaticBitrate and that cap is what rejects a
             // high bitrate remux for direct play. Raise unconditionally.
-            maxBitrate: getHighestKnownBitrateOption(),
+            maxBitrate: webOSQualityMenu.getHighestKnownBitrateOption(),
             lpcmAudioCopyEnabled: lpcmAudioCopyEnabled,
             subtitleBurnInMode: getNativeSubtitleBurnInMode(),
             debugLog: debugLog
@@ -5750,7 +4620,7 @@
         ['pgs-renderer-options', syncPgsRendererOptionsHelper],
         ['pointer-first-click', function () {
             webOSPointerFirstClick.init({
-                shouldIgnoreTarget: isInsideWebOSSettingsRoot
+                shouldIgnoreTarget: webOSSettingsInjection.isInsideSettingsRoot
             });
         }],
         ['pause-key-compat', initPauseKeyCompat],
@@ -5758,11 +4628,62 @@
         ['ass-renderer-interception', initAssRendererInterception],
         ['hdr-ui-dim-settings', applyHdrUiDimSettings],
         ['feature-overrides', emitFeatureOverridesChanged],
-        ['settings-injection', initWebOSSettingsInjection],
         ['quality-menu-observer', function () {
+            webOSQualityMenu.init({
+                onQualitySelected: markQualitySelected,
+                debugLog: debugLog
+            });
             // Startup is never mid-playback, so leave it off; setPlaybackState
             // switches it on when playback actually begins.
-            setQualityMenuObserverEnabled(playbackState === PlaybackState.PLAYING);
+            webOSQualityMenu.setObserverEnabled(playbackState === PlaybackState.PLAYING);
+        }],
+        ['settings-injection', function () {
+            webOSSettingsInjection.init({
+                forEachBooleanFeature: forEachBooleanFeature,
+                applyBooleanFeature: applyBooleanFeature,
+                shouldShowLegacyPgsFeatures: shouldShowLegacyPgsFeatures,
+                patchNativeVideoQualitySelects: webOSQualityMenu.patchNativeSelects,
+                hdrSliders: [
+                    {
+                        definition: hdrUiDimDef,
+                        controlClass: 'webos-hdr-ui-dim-control',
+                        sliderClass: 'webosHdrUiDimSlider',
+                        valueClass: 'webos-hdr-ui-dim-value',
+                        minPercent: HDR_UI_DIM_MIN_PERCENT,
+                        maxPercent: HDR_UI_DIM_MAX_PERCENT,
+                        getPercent: function () { return brightnessToPercent(hdrUiDimBrightness); },
+                        getDisplayText: function () { return formatHdrUiDimPercentage(hdrUiDimBrightness); },
+                        setValue: function (value, isFinal) {
+                            setHdrUiDimBrightness(
+                                percentToBrightness(value),
+                                isFinal ? 'settings-slider-change' : 'settings-slider-input',
+                                isFinal
+                            );
+                        },
+                        scheduleSave: schedulePersistedHdrSettingsSave,
+                        flushSave: flushPersistedHdrSettingsSave
+                    },
+                    {
+                        definition: hdrSubtitleOpacityDef,
+                        controlClass: 'webos-hdr-ui-dim-control webos-hdr-subtitle-opacity-control',
+                        sliderClass: 'webosHdrSubtitleOpacitySlider',
+                        valueClass: 'webos-hdr-subtitle-opacity-value',
+                        minPercent: HDR_SUBTITLE_MIN_OPACITY_PERCENT,
+                        maxPercent: HDR_SUBTITLE_MAX_OPACITY_PERCENT,
+                        getPercent: function () { return opacityToPercent(hdrSubtitleOpacity); },
+                        getDisplayText: function () { return formatHdrSubtitleOpacityPercentage(hdrSubtitleOpacity); },
+                        setValue: function (value, isFinal) {
+                            setHdrSubtitleOpacity(
+                                percentToOpacity(value),
+                                isFinal ? 'settings-opacity-slider-change' : 'settings-opacity-slider-input',
+                                isFinal
+                            );
+                        },
+                        scheduleSave: schedulePersistedHdrSettingsSave,
+                        flushSave: flushPersistedHdrSettingsSave
+                    }
+                ]
+            });
         }],
         ['playbackinfo-interception', initPlaybackInfoInterception],
         ['hdr-ui-info-observer', function () {

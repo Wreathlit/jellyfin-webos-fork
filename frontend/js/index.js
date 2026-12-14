@@ -760,6 +760,8 @@ var injectedScriptUrls = [
     'js/injected/subtitles/scriptPatches.js',
     'js/injected/ui/pointerFirstClick.js',
     'js/injected/ui/headerPin.js',
+    'js/injected/ui/qualityMenu.js',
+    'js/injected/ui/settingsInjection.js',
     'js/webOS.js'
 ];
 var injectedStyleUrls = [

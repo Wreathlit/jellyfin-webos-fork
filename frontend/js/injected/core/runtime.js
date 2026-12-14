@@ -57,6 +57,17 @@
         return !!(matches && matches.call(element, selector));
     };
 
+    Runtime.hasClassInAncestry = function (element, className) {
+        var current = element;
+        while (current && current.nodeType === 1) {
+            if (current.classList && current.classList.contains(className)) {
+                return true;
+            }
+            current = current.parentNode;
+        }
+        return false;
+    };
+
     Runtime.createManagedObserver = function (config) {
         var observer = null;
         var active = false;

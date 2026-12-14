@@ -237,7 +237,7 @@ const root = path.resolve(__dirname, '..', '..');
     );
 
     // One loop creates and wires all registered boolean checkboxes.
-    const source = fs.readFileSync(path.join(root, 'frontend', 'js', 'webOS.js'), 'utf8');
+    const source = fs.readFileSync(path.join(root, 'frontend', 'js', 'injected', 'ui', 'settingsInjection.js'), 'utf8');
     assert.strictEqual(
         source.split('checkbox.getAttribute(\'data-webos-init').length - 1,
         1,

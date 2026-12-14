@@ -30,6 +30,8 @@ const BUNDLE_FILES = [
     'frontend/js/injected/subtitles/scriptPatches.js',
     'frontend/js/injected/ui/pointerFirstClick.js',
     'frontend/js/injected/ui/headerPin.js',
+    'frontend/js/injected/ui/qualityMenu.js',
+    'frontend/js/injected/ui/settingsInjection.js',
     'frontend/js/webOS.js'
 ];
 
