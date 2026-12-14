@@ -15,25 +15,32 @@ The app is already a Jellyfin Web container:
 - `frontend/js/index.js` handles server selection, discovery, iframe handoff,
   webOS device info, and injection of local assets into the hosted Jellyfin Web
   page.
-- `frontend/js/webOS.js` is the injected compatibility layer. It currently owns
-  AppHost bridging, PlaybackInfo interception (fetch and XHR), HDR UI dimming
-  and its correction window, `/Sessions` runtime probing, header pinning, the
-  external-script interception queue that applies the ASS/PGS patches, the ASS
-  worker time-sync hook, settings injection, quality menu injection (including
-  the native dropdown patch), burned-in subtitle delivery correction, subtitle
-  fetch diagnostics, pointer/focus fixes, playback state tracking, and the
-  diagnostics overlay.
+- `frontend/js/webOS.js` (~3,200 lines, down from ~7,080) is the injected
+  `NativeShell` / `AppHost` coordinator. It owns AppHost bridging, playback
+  lifecycle state tracking, PlaybackInfo and `/Sessions` fetch/XHR interception,
+  HDR UI dimming arbitration and its correction window, burned-in subtitle
+  delivery correction, subtitle fetch diagnostics, and Pause key compatibility.
 
-  Extracted so far, all of it pure decisions and text transforms:
-  `injected/core/runtime.js` (the module registry), `injected/core/features.js`
-  (the feature registry that now drives load/save/broadcast),
-  `injected/core/mediaStreams.js` (stream classification),
-  `injected/playback/profilePatches.js` (device profile transforms),
-  `injected/playback/hdrDecisions.js` (HDR/Dolby Vision and video-delivery
-  decisions), `injected/playback/playbackInfoPatches.js` (PlaybackInfo bitrate
-  and subtitle-delivery transforms), and `injected/subtitles/scriptPatches.js`
-  (the renderer script text surgery and ASS time-sync evaluation). webOS.js
-  keeps the interception, state and DOM side effects around them.
+  Extracted modules under `frontend/js/injected/`:
+  - `core/runtime.js` (module namespace + shared DOM/timing helpers),
+    `core/urls.js` (URL/query helpers), `core/features.js` (feature registry
+    driving load/save/broadcast and settings UI), `core/mediaStreams.js`
+    (stream classification);
+  - `playback/profilePatches.js` (device profile transforms),
+    `playback/hdrDecisions.js` (HDR/Dolby Vision, video-delivery, and rotation
+    copy-gating decisions), `playback/playbackInfoPatches.js` (PlaybackInfo
+    bitrate and subtitle-delivery transforms);
+  - `subtitles/scriptPatches.js` (pure ASS/PGS script text surgery, `libbitsub`
+    detection, and `subtitles.assTimeSync` clock-sample evaluation) and
+    `subtitles/runtime.js` (script interception queue, ASS worker hooks,
+    monotonic media time, `libbitsub` latch, and legacy `libpgs` guards/counters);
+  - `ui/pointerFirstClick.js` (pointer direct activation + editable check),
+    `ui/headerPin.js` (header pinning + observer), `ui/qualityMenu.js` (action-
+    sheet quality menu + native select patching), `ui/settingsInjection.js`
+    (Playback Settings DOM injection, registry-driven checkboxes, HDR sliders,
+    route hooks);
+  - `diagnostics/overlay.js` (on-screen diagnostics HUD driven by a read-only
+    snapshot callback).
 - `frontend/css/webOS.css` contains local CSS fixes for TV layout, HDR UI
   brightness, and subtitle overlays.
 - `services/service.js` provides Jellyfin UDP discovery.
@@ -142,34 +149,35 @@ failure mode.
 Revisit the container/module refactor if any of these become true. Status as of
 the 2026-08 review, which is the point of writing them down:
 
-- **Met.** `frontend/js/webOS.js` continues to grow in unrelated areas and CR
-  starts missing real regressions — the file crossed 6,400 lines with ~218
-  top-level mutable variables across ten unrelated subsystems, and the review
-  found defects that had survived precisely because a single `setPlaybackState`
-  call reads and writes state belonging to five of them.
+- **Met, and substantially mitigated.** `frontend/js/webOS.js` crossed 7,000 lines
+  with ~218 top-level mutable variables across ten unrelated subsystems. The
+  incremental extraction pass has now split UI patches, subtitle runtime, and
+  the diagnostics overlay into dedicated modules, trimming `webOS.js` by ~55%
+  (to ~3,200 lines) while keeping playback lifecycle and HDR/PlaybackInfo state
+  cohesively together.
 - **Met, and since fixed.** Settings/menu injection and playback request patches
   keep interfering with each other — the bitrate-force window doubled as the
   "playback is starting" signal the subtitle script interceptor read, so a
   quality pick silently changed subtitle patch behaviour. The two signals are
-  separate now, but the coupling was invisible until it was looked for.
+  separate now, and `ui/qualityMenu.js`, `ui/settingsInjection.js`, and
+  `subtitles/runtime.js` communicate only through explicit callbacks.
 - Not met. Upstream Jellyfin Web changes repeatedly break the same class of
   patches.
 - Not met. ASS/PGS renderer patches need multiple version-specific
   implementations.
-- **Met.** Diagnostics need structured state from several independent patches —
-  the overlay reads roughly forty counters owned by the interception queue, the
-  HDR arbitration, the PGS render paths and the session probe.
+- **Met, and since addressed.** Diagnostics need structured state from several
+  independent patches — `diagnostics/overlay.js` now consumes a single read-only
+  snapshot callback (`getDiagnosticsSnapshot()` + `subtitles.runtime.getDiagnostics()`)
+  instead of reaching across dozens of top-level mutable globals.
 - Not met. The app needs to support non-LAN scenarios with different bitrate
   policies.
 
-Three of six are met, so "prefer narrow behavior-preserving changes" is no
-longer the whole answer. The extraction has continued in the meantime and the
-seam it established works: pure decisions move out to `injected/` with tests,
-and webOS.js keeps the interception and DOM side effects. The next candidates
-are the ones with the least entanglement with playback state — pointer-first-
-click and header pinning are self-contained — followed by an explicit HDR
-arbitrator, where the review found the state spread across four window
-variables plus an implicit parameter and a duplicated predicate.
+The extraction seam established earlier now covers both pure decision modules
+and isolated runtime subsystems (`ui/*`, `subtitles/runtime.js`,
+`diagnostics/overlay.js`). If further splitting is ever warranted, the next
+candidate would be an explicit HDR/delivery arbitrator module; for now, keeping
+playback lifecycle, PlaybackInfo interception, and HDR arbitration together in
+`webOS.js` avoids over-fragmentation.
 
 ## Current Decision
 
@@ -191,25 +199,36 @@ Current migration constraints:
 Completed migration steps:
 
 - `frontend/js/injected/core/runtime.js` provides the private injected module
-  namespace.
-- `frontend/js/injected/core/features.js` owns boolean feature metadata and
-  local numeric setting metadata for HDR UI brightness / subtitle opacity.
+  namespace plus shared DOM and rate-tracking utilities.
+- `frontend/js/injected/core/urls.js` owns shared URL pathname and query
+  parameter helpers.
+- `frontend/js/injected/core/features.js` owns boolean feature metadata, numeric
+  setting metadata for HDR UI brightness / subtitle opacity, and stored value
+  parsers, driving persistence, override broadcast, and settings UI rendering.
+- `frontend/js/injected/core/mediaStreams.js` owns shared video/subtitle stream
+  type classification.
 - `frontend/js/injected/playback/profilePatches.js` owns the pure device profile
   compatibility transform, with focused Node coverage for bitrate, video
   capability, subtitle delivery, audio-transcode video-copy, and LPCM behavior.
-- `frontend/js/injected/playback/hdrDecisions.js` owns pure HDR/Dolby Vision
-  and video-delivery classification, with focused Node coverage for metadata,
-  media-source selection, PlaybackInfo payloads, and copied/direct playback
-  eligibility.
+- `frontend/js/injected/playback/hdrDecisions.js` owns pure HDR/Dolby Vision,
+  video-delivery, and video rotation copy-gating classification, with focused
+  Node coverage for metadata, media-source selection, PlaybackInfo payloads,
+  rotation checks, and copied/direct playback eligibility.
 - `frontend/js/injected/playback/playbackInfoPatches.js` owns pure
   PlaybackInfo URL/body max-bitrate patching and nested device-profile body
   traversal, while `webOS.js` keeps fetch/XHR interception, playback-start force
   windows, and diagnostic side effects.
 - `frontend/js/injected/subtitles/scriptPatches.js` owns pure ASS/PGS renderer
-  script text replacement and match metadata, while `webOS.js` keeps script
-  interception, runtime helpers, counters, warnings, and diagnostics. The same
-  asset also registers the pure `subtitles.assTimeSync` clock-sample module so
-  pause/resume transitions can be tested without loading the full runtime.
+  script text replacement, `libbitsub` detection, and `subtitles.assTimeSync`
+  clock-sample evaluation.
+- `frontend/js/injected/subtitles/runtime.js` owns script interception queueing,
+  ASS worker interception, monotonic media time clamping, `libbitsub` backend
+  latching, and legacy `libpgs` runtime guards/counters.
+- `frontend/js/injected/ui/pointerFirstClick.js`, `ui/headerPin.js`,
+  `ui/qualityMenu.js`, and `ui/settingsInjection.js` own the independent UI
+  patches, route hooks, and DOM observers.
+- `frontend/js/injected/diagnostics/overlay.js` owns the on-screen playback
+  diagnostics HUD driven by a read-only snapshot callback.
 
 Continue to prefer narrow behavior-preserving changes. Only reconsider a full
 client rewrite if the iframe-based patch model itself becomes the blocker.

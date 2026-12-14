@@ -112,26 +112,49 @@ The main local patch surface is:
 - `frontend/css/webOS.css`
 - `services/service.js` — the Luna discovery service
 
-`frontend/js/injected/` is the modular runtime injected into the iframe. The
-split is uniform: each module owns pure decisions and text transforms, and
-`webOS.js` keeps everything impure — DOM scanning, fetch/XHR and script
-interception, playback state, runtime counters, diagnostics — and passes the
-current settings in. That is also what makes the modules testable without a TV.
+`frontend/js/injected/` is the modular runtime injected into the iframe,
+ordered in `frontend/js/index.js` (`injectedScriptUrls`) and enforced by
+`npm run check:assets`:
 
-- `core/features.js` — boolean and numeric setting metadata: storage keys,
-  defaults, ranges, settings text. Boolean overrides go through the existing
+- `core/runtime.js` — module namespace (`__JellyfinWebOSPatchRuntime`) plus
+  shared low-level DOM/timing helpers (`createManagedObserver`,
+  `createRateTracker`, `findActiveVideo`, `elementMatchesSelector`,
+  `hasClassInAncestry`, `isNodeConnected`, `cloneShallowObject`, `toArray`,
+  `parsePositiveInteger`).
+- `core/urls.js` — shared URL parsing and query parameter utilities.
+- `core/features.js` — single source of truth for boolean and numeric setting
+  metadata (storage keys, defaults, ranges, UI titles/descriptions, group
+  assignment, stored value parsers). Boolean overrides go through the existing
   postMessage whitelist; HDR brightness and subtitle opacity stay local.
+- `core/mediaStreams.js` — media stream type classification helpers.
 - `playback/profilePatches.js` — device profile compatibility transforms:
   bitrate caps, known-bad video capability reporting, audio-transcode video-copy
   allowance, subtitle delivery profiles, optional LPCM/PCM DirectPlay expansion.
+- `playback/hdrDecisions.js` — HDR/Dolby Vision and video-delivery decisions
+  (including video `Rotation` copy-gating) used by dimming and burn-in logic.
 - `playback/playbackInfoPatches.js` — PlaybackInfo URL/body bitrate and nested
   device-profile body patching, plus burned-in subtitle de-duplication.
-- `playback/hdrDecisions.js` — HDR/Dolby Vision and video-delivery decisions
-  used by the dimming logic.
-- `subtitles/scriptPatches.js` — ASS/PGS renderer script text replacement, and
-  which patch families matched.
-- `subtitles.assTimeSync` — registered from the same asset; the ASS worker
-  clock-sample decision, split out so it is testable on its own.
+- `subtitles/scriptPatches.js` — pure ASS/PGS renderer script text replacement,
+  `libbitsub` backend detection, and `subtitles.assTimeSync` clock-sample
+  evaluation.
+- `subtitles/runtime.js` — external-script interception queue, ASS Worker
+  `postMessage`/`terminate` hooks, monotonic media time clamping, `libbitsub`
+  backend latch, and legacy `libpgs` runtime guards/counters.
+- `ui/pointerFirstClick.js` — Magic Remote / pointer direct first-click
+  activation and editable-element classification.
+- `ui/headerPin.js` — non-playback header pinning, offset measurement, and
+  observer management.
+- `ui/qualityMenu.js` — player action-sheet quality menu extension, click hook,
+  and native Playback Settings quality `<select>` patching.
+- `ui/settingsInjection.js` — Playback Settings DOM injection, registry-driven
+  boolean checkboxes, unified HDR slider controls, route hooks, and gated
+  MutationObserver.
+- `diagnostics/overlay.js` — on-screen playback diagnostics HUD (rAF/rVFC FPS,
+  long-task tracking, read-only snapshot rendering).
+- `frontend/js/webOS.js` — the `NativeShell` / `AppHost` adapter and playback
+  coordinator: playback lifecycle state machine, HDR/video-delivery arbitration,
+  PlaybackInfo & `/Sessions` fetch/XHR interception, Pause key compatibility,
+  and module initialization.
 
 ## Why this fork exists
 
@@ -713,8 +736,8 @@ Approach:
 
 - patch libass renderer script options so `renderAhead` defaults to `0` on
   webOS. The fragile script-text replacement is isolated in
-  `subtitles/scriptPatches.js`, while `webOS.js` only records counters and
-  performs script interception;
+  `subtitles/scriptPatches.js`, while `subtitles/runtime.js` records counters
+  and performs script/worker interception;
 - expose the small-backward-time clamp as `webOS: Fix ASS time rollback`,
   enabled by default;
 - clamp only small backward `currentTime` messages posted to the ASS worker when
@@ -768,9 +791,9 @@ Approach:
 - force libpgs to use the `mainThread` renderer by default on webOS;
 - patch libpgs object lookup so reused object ids use the newest ODS sequence
   instead of all matching object definitions since the last epoch break. The
-  string rewrite patterns live in `subtitles/scriptPatches.js`; webOS runtime
-  state, renderer options, monotonic-time helpers, and diagnostics stay in
-  `webOS.js`.
+  string rewrite patterns live in `subtitles/scriptPatches.js`; runtime state,
+  renderer options, monotonic-time helpers, and counters live in
+  `subtitles/runtime.js`.
 
 Status: verified workaround. The verified good combination is `target=main`,
 `obj=on`; the isolation matrix behind that is under `Real-device notes`. Both
@@ -789,6 +812,43 @@ marker in some other bundle cannot flip it back. A URL-hint-only classification
 is provisional and the same script's fetched content may still correct it — so
 content that merely *confirms* the current backend has to promote the hint to
 confirmed, otherwise the latch never closes and stays overridable forever.
+
+### Jellyfin 12.x compatibility
+
+Problem: Jellyfin 12 (`v12.0`–`v12.4`) introduces `libbitsub` for PGS/VobSub
+bitmap subtitles, disables legacy `api_key` query auth by default, extends
+`CanStreamCopyVideo()` with video rotation checks, and removes `19: 'Pause'`
+from `KeyNames`.
+
+Approach:
+
+- **Bitmap subtitle opacity (`libbitsub`)**: `libbitsub` appends a classless
+  `<canvas>` directly into `.videoPlayerContainer`. `frontend/css/webOS.css`
+  explicitly matches `[class*="bitsub"]` canvases and splits the last-resort
+  fallback so classless non-`libass` `<canvas>` elements inside
+  `.videoPlayerContainer` receive both `--webos-hdr-pgs-brightness` and
+  `--webos-hdr-subtitle-opacity`, while plain `<img>` fallbacks keep brightness
+  only.
+- **`/Sessions` probe credential normalization**: `buildPlaybackSessionsUrl()`
+  normalizes preserved query credentials to `ApiKey=` instead of legacy
+  `api_key=`, which works on both Jellyfin 10.x and 12.x.
+- **Standalone `libbitsub` chunk bypass**: once `libbitsub` is confirmed from
+  fetched bundle content (e.g. `htmlVideoPlayer`), `subtitles/runtime.js` lets
+  standalone `libbitsub` vendor chunks load directly without an extra XHR pass,
+  while still inspecting combined/ASS chunks.
+- **Video rotation stream-copy check**: `playback/hdrDecisions.js` mirrors
+  Jellyfin 12.4 `EncodingHelper.CanStreamCopyVideo()` by blocking implicit
+  video-copy inference when `videoStream.Rotation` is non-zero and not allowed
+  by `Rotation` / `<codec>-rotation` in the transcoding URL.
+- **VobSub diagnostics**: when no PGS stream is present, the diagnostics overlay
+  reports `vobsub:<delivery>` for client-rendered `vobsub`/`dvdsub`/`dvd_subtitle`
+  tracks.
+- **webOS 6 Pause key shim**: `initPauseKeyCompat()` in `webOS.js` fills
+  `event.code = 'Pause'` during capture when a remote Pause press arrives as
+  `keyCode === 19` with an empty `code` string outside editable elements.
+
+Status: verified against Jellyfin `v12.4` server/web sources and covered by unit
+tests; pending real-device soak on a live Jellyfin 12 server.
 
 ### Playback diagnostics overlay
 
