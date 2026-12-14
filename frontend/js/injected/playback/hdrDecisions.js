@@ -13,13 +13,54 @@
         return helpers ? helpers.getQueryParameterValue(url, name) : null;
     }
 
-    function parsePositiveInteger(value) {
-        var parsed = parseInt(value, 10);
-        if (isNaN(parsed) || parsed <= 0) {
-            return 0;
+    var parsePositiveInteger = Runtime.parsePositiveInteger;
+    var toArray = Runtime.toArray;
+
+    function expandDualCaseKeys(pascalKeys, camelFirst) {
+        var expanded = [];
+        for (var i = 0; i < pascalKeys.length; i++) {
+            var pascal = pascalKeys[i];
+            var camel = pascal.charAt(0).toLowerCase() + pascal.slice(1);
+            if (camelFirst) {
+                expanded.push(camel, pascal);
+            } else {
+                expanded.push(pascal, camel);
+            }
         }
-        return parsed;
+        return expanded;
     }
+
+    var VIDEO_STREAM_HDR_KEYS = expandDualCaseKeys([
+        'VideoRangeType', 'VideoRange', 'VideoDoViTitle',
+        'VideoDoViProfile', 'VideoDoViLevel',
+        'DvProfile', 'DvLevel', 'DvVersionMajor', 'DvVersionMinor',
+        'RpuPresentFlag', 'Hdr10PlusPresentFlag',
+        'ColorTransfer', 'ColorPrimaries', 'ColorSpace',
+        'DisplayTitle', 'Title'
+    ], false);
+
+    var MEDIA_SOURCE_HDR_KEYS = expandDualCaseKeys([
+        'VideoType', 'VideoRangeType', 'VideoRange', 'DynamicRange',
+        'VideoDoViTitle', 'ColorTransfer', 'DisplayTitle'
+    ], false);
+
+    var ITEM_HDR_BASE_KEYS = [
+        'VideoRangeType', 'VideoRange', 'VideoDoViTitle',
+        'VideoDoViProfile', 'VideoDoViLevel',
+        'DvProfile', 'DvLevel', 'RpuPresentFlag', 'Hdr10PlusPresentFlag',
+        'VideoType', 'DynamicRange',
+        'ColorTransfer', 'ColorPrimaries', 'ColorSpace',
+        'DisplayTitle'
+    ];
+
+    var ITEM_HDR_KEYS = expandDualCaseKeys(ITEM_HDR_BASE_KEYS.concat(['Title']), false);
+    var PLAYBACK_PAYLOAD_HDR_KEYS = expandDualCaseKeys(ITEM_HDR_BASE_KEYS, false);
+
+    var MEDIA_INFO_HDR_KEYS = expandDualCaseKeys([
+        'VideoRangeType', 'VideoRange', 'DynamicRange', 'VideoDoViTitle',
+        'DvProfile', 'DvLevel', 'VideoDoViProfile', 'VideoDoViLevel',
+        'RpuPresentFlag', 'Hdr10PlusPresentFlag', 'ColorTransfer', 'DisplayTitle'
+    ], true);
 
     function parseStrictInteger(value) {
         // Reject partial parses like '3abc' or '3.5' that parseInt would accept.
@@ -243,10 +284,6 @@
         return sawWeakHdr ? 'hdr' : 'unknown';
     }
 
-    function toArray(value) {
-        return Object.prototype.toString.call(value) === '[object Array]' ? value : [];
-    }
-
     // Delegates to core.mediaStreams so the whole bundle answers "is this a
     // video stream" the same way. This copy used to treat a stream with no Type
     // as video, which let an audio track's title reach the HDR text scan and an
@@ -261,47 +298,7 @@
             return 'unknown';
         }
 
-        var fieldKeys = [
-            'VideoRangeType',
-            'videoRangeType',
-            'VideoRange',
-            'videoRange',
-            'VideoDoViTitle',
-            'videoDoViTitle',
-            'VideoDoViProfile',
-            'videoDoViProfile',
-            'VideoDoViLevel',
-            'videoDoViLevel',
-            'DvProfile',
-            'dvProfile',
-            'DvLevel',
-            'dvLevel',
-            'DvVersionMajor',
-            'dvVersionMajor',
-            'DvVersionMinor',
-            'dvVersionMinor',
-            'RpuPresentFlag',
-            'rpuPresentFlag',
-            'Hdr10PlusPresentFlag',
-            'hdr10PlusPresentFlag',
-            'ColorTransfer',
-            'colorTransfer',
-            'ColorPrimaries',
-            'colorPrimaries',
-            'ColorSpace',
-            'colorSpace',
-            'DisplayTitle',
-            'displayTitle',
-            'Title',
-            'title'
-        ];
-
-        var fieldHint = getDynamicRangeHintFromObjectFields(videoStream, fieldKeys);
-        if (fieldHint !== 'unknown') {
-            return fieldHint;
-        }
-
-        return 'unknown';
+        return getDynamicRangeHintFromObjectFields(videoStream, VIDEO_STREAM_HDR_KEYS);
     }
 
     function getObjectMediaSourceId(value) {
@@ -378,22 +375,7 @@
             return 'unknown';
         }
 
-        var hint = getDynamicRangeHintFromObjectFields(mediaSource, [
-            'VideoType',
-            'videoType',
-            'VideoRangeType',
-            'videoRangeType',
-            'VideoRange',
-            'videoRange',
-            'DynamicRange',
-            'dynamicRange',
-            'VideoDoViTitle',
-            'videoDoViTitle',
-            'ColorTransfer',
-            'colorTransfer',
-            'DisplayTitle',
-            'displayTitle'
-        ]);
+        var hint = getDynamicRangeHintFromObjectFields(mediaSource, MEDIA_SOURCE_HDR_KEYS);
 
         var sourceStreams = toArray(mediaSource.MediaStreams || mediaSource.mediaStreams);
         for (var i = 0; i < sourceStreams.length; i++) {
@@ -457,43 +439,8 @@
             return selectedSawSdr ? 'sdr' : 'unknown';
         }
 
-        var fieldKeys = [
-            'VideoRangeType',
-            'VideoRange',
-            'VideoDoViTitle',
-            'VideoDoViProfile',
-            'VideoDoViLevel',
-            'DvProfile',
-            'DvLevel',
-            'RpuPresentFlag',
-            'Hdr10PlusPresentFlag',
-            'VideoType',
-            'DynamicRange',
-            'ColorTransfer',
-            'ColorPrimaries',
-            'ColorSpace',
-            'DisplayTitle',
-            'Title',
-            'videoRangeType',
-            'videoRange',
-            'videoDoViTitle',
-            'videoDoViProfile',
-            'videoDoViLevel',
-            'dvProfile',
-            'dvLevel',
-            'rpuPresentFlag',
-            'hdr10PlusPresentFlag',
-            'videoType',
-            'dynamicRange',
-            'colorTransfer',
-            'colorPrimaries',
-            'colorSpace',
-            'displayTitle',
-            'title'
-        ];
-
         var sawSdr = false;
-        var itemFieldHint = getDynamicRangeHintFromObjectFields(item, fieldKeys);
+        var itemFieldHint = getDynamicRangeHintFromObjectFields(item, ITEM_HDR_KEYS);
         if (itemFieldHint === 'hdr') {
             return 'hdr';
         }
@@ -547,40 +494,10 @@
             return mediaSourceHint;
         }
 
-        var keysToInspect = [
-            'videoRangeType',
-            'VideoRangeType',
-            'videoRange',
-            'VideoRange',
-            'dynamicRange',
-            'DynamicRange',
-            'videoDoViTitle',
-            'VideoDoViTitle',
-            'dvProfile',
-            'DvProfile',
-            'dvLevel',
-            'DvLevel',
-            // The scanner already treats these as structured Dolby Vision
-            // fields (isDolbyVisionNumericMetadataField); they were simply
-            // missing from this list, which is why a hand-written check below
-            // was still needed for them.
-            'videoDoViProfile',
-            'VideoDoViProfile',
-            'videoDoViLevel',
-            'VideoDoViLevel',
-            'rpuPresentFlag',
-            'RpuPresentFlag',
-            'hdr10PlusPresentFlag',
-            'Hdr10PlusPresentFlag',
-            'colorTransfer',
-            'ColorTransfer',
-            'displayTitle',
-            'DisplayTitle'
-        ];
         // Share the scanner rather than repeating the loop: this copy had no
         // weak-text handling, so a track titled "HDR removed" still outranked a
         // VideoRangeType that said SDR here.
-        return getDynamicRangeHintFromObjectFields(mediaInfo, keysToInspect);
+        return getDynamicRangeHintFromObjectFields(mediaInfo, MEDIA_INFO_HDR_KEYS);
     }
 
     function normalizePlaybackVideoDelivery(value) {
@@ -1183,40 +1100,17 @@
             return hint;
         }
 
-        hint = getDynamicRangeHintFromItem({
+        var payloadFields = {
             MediaSources: payload.MediaSources || payload.mediaSources,
-            MediaStreams: payload.MediaStreams || payload.mediaStreams,
-            VideoRangeType: payload.VideoRangeType,
-            VideoRange: payload.VideoRange,
-            VideoDoViTitle: payload.VideoDoViTitle,
-            VideoDoViProfile: payload.VideoDoViProfile,
-            VideoDoViLevel: payload.VideoDoViLevel,
-            DvProfile: payload.DvProfile,
-            DvLevel: payload.DvLevel,
-            RpuPresentFlag: payload.RpuPresentFlag,
-            Hdr10PlusPresentFlag: payload.Hdr10PlusPresentFlag,
-            VideoType: payload.VideoType,
-            DynamicRange: payload.DynamicRange,
-            ColorTransfer: payload.ColorTransfer,
-            ColorPrimaries: payload.ColorPrimaries,
-            ColorSpace: payload.ColorSpace,
-            DisplayTitle: payload.DisplayTitle,
-            videoRangeType: payload.videoRangeType,
-            videoRange: payload.videoRange,
-            videoDoViTitle: payload.videoDoViTitle,
-            videoDoViProfile: payload.videoDoViProfile,
-            videoDoViLevel: payload.videoDoViLevel,
-            dvProfile: payload.dvProfile,
-            dvLevel: payload.dvLevel,
-            rpuPresentFlag: payload.rpuPresentFlag,
-            hdr10PlusPresentFlag: payload.hdr10PlusPresentFlag,
-            videoType: payload.videoType,
-            dynamicRange: payload.dynamicRange,
-            colorTransfer: payload.colorTransfer,
-            colorPrimaries: payload.colorPrimaries,
-            colorSpace: payload.colorSpace,
-            displayTitle: payload.displayTitle
-        }, selectedMediaSourceId);
+            MediaStreams: payload.MediaStreams || payload.mediaStreams
+        };
+        for (var payloadKeyIndex = 0; payloadKeyIndex < PLAYBACK_PAYLOAD_HDR_KEYS.length; payloadKeyIndex++) {
+            var payloadKey = PLAYBACK_PAYLOAD_HDR_KEYS[payloadKeyIndex];
+            if (Object.prototype.hasOwnProperty.call(payload, payloadKey)) {
+                payloadFields[payloadKey] = payload[payloadKey];
+            }
+        }
+        hint = getDynamicRangeHintFromItem(payloadFields, selectedMediaSourceId);
         if (hint !== 'unknown') {
             return hint;
         }

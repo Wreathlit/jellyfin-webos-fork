@@ -24,6 +24,8 @@
     }
 
     var webOSPatchRuntime = window.__JellyfinWebOSPatchRuntime || null;
+    var parsePositiveInteger = webOSPatchRuntime.parsePositiveInteger;
+    var toArray = webOSPatchRuntime.toArray;
     var webOSFeatureRegistry = webOSPatchRuntime && webOSPatchRuntime.get
         ? webOSPatchRuntime.get('core.features')
         : null;
@@ -417,7 +419,6 @@
     var pointerFirstClickLastDirectTarget = null;
     var pointerFirstClickLastDirectTs = 0;
     var pointerFirstClickPending = null;
-    var pointerFirstClickLastPointerDownTs = 0;
     var pointerFirstClickSuppressX = null;
     var pointerFirstClickSuppressY = null;
     var pauseKeyCompatInitialized = false;
@@ -1617,7 +1618,6 @@
             if (event.pointerType && event.pointerType !== 'mouse' && event.pointerType !== 'pen') {
                 return false;
             }
-            pointerFirstClickLastPointerDownTs = Date.now();
         }
 
         if (isInsideWebOSSettingsRoot(event.target)) {
@@ -3247,15 +3247,26 @@
             || element;
     }
 
+    var PLAYBACK_SETTINGS_ANCHOR_SELECTORS = [
+        '.fldEnableDts',
+        '.chkEnableDts',
+        '.fldEnableTrueHd',
+        '.chkEnableTrueHd',
+        '#selectPreferredTranscodeVideoCodec',
+        '#selectAllowedAudioChannels',
+        '.selectVideoInNetworkQuality',
+        '.selectVideoInternetQuality'
+    ];
+    var PLAYBACK_SETTINGS_ANCHOR_SELECTOR = PLAYBACK_SETTINGS_ANCHOR_SELECTORS.join(',');
+
     function getPlaybackSettingsAnchor() {
-        return getNearestControlContainer(document.querySelector('.fldEnableDts'))
-            || getNearestControlContainer(document.querySelector('.chkEnableDts'))
-            || getNearestControlContainer(document.querySelector('.fldEnableTrueHd'))
-            || getNearestControlContainer(document.querySelector('.chkEnableTrueHd'))
-            || getNearestControlContainer(document.querySelector('#selectPreferredTranscodeVideoCodec'))
-            || getNearestControlContainer(document.querySelector('#selectAllowedAudioChannels'))
-            || getNearestControlContainer(document.querySelector('.selectVideoInNetworkQuality'))
-            || getNearestControlContainer(document.querySelector('.selectVideoInternetQuality'));
+        for (var i = 0; i < PLAYBACK_SETTINGS_ANCHOR_SELECTORS.length; i++) {
+            var anchor = getNearestControlContainer(document.querySelector(PLAYBACK_SETTINGS_ANCHOR_SELECTORS[i]));
+            if (anchor) {
+                return anchor;
+            }
+        }
+        return null;
     }
 
     function isValidPlaybackSettingsRoot(candidate, selector) {
@@ -3269,7 +3280,7 @@
 
     function getPlaybackSettingsRoot(settingsAnchor) {
         var anchorContainer = getNearestControlContainer(settingsAnchor);
-        var selector = '.fldEnableDts,.chkEnableDts,.fldEnableTrueHd,.chkEnableTrueHd,#selectPreferredTranscodeVideoCodec,#selectAllowedAudioChannels,.selectVideoInNetworkQuality,.selectVideoInternetQuality';
+        var selector = PLAYBACK_SETTINGS_ANCHOR_SELECTOR;
         var current = anchorContainer ? anchorContainer.parentNode : settingsAnchor && settingsAnchor.parentNode;
         var fallbackRoot = null;
         while (current && current !== document.body) {
@@ -3808,16 +3819,15 @@
     }
 
     function isPlaybackSettingsMutationNode(node) {
-        var selector = '.fldEnableDts,.chkEnableDts,.fldEnableTrueHd,.chkEnableTrueHd,#selectPreferredTranscodeVideoCodec,#selectAllowedAudioChannels,.selectVideoInNetworkQuality,.selectVideoInternetQuality';
         if (!node || node.nodeType !== 1) {
             return false;
         }
 
-        if (elementMatchesSelector(node, selector)) {
+        if (elementMatchesSelector(node, PLAYBACK_SETTINGS_ANCHOR_SELECTOR)) {
             return true;
         }
 
-        return !!(node.querySelector && node.querySelector(selector));
+        return !!(node.querySelector && node.querySelector(PLAYBACK_SETTINGS_ANCHOR_SELECTOR));
     }
 
     function mutationListHasPlaybackSettingsNode(mutations) {
@@ -4740,11 +4750,6 @@
         return sawSdr ? 'sdr' : 'unknown';
     }
 
-    function toArray(value) {
-        var decisions = getHdrDecisions();
-        return decisions && decisions.toArray ? decisions.toArray(value) : [];
-    }
-
     function getSelectedMediaSourceId(value) {
         var decisions = getHdrDecisions();
         return decisions && decisions.getSelectedMediaSourceId
@@ -5314,14 +5319,6 @@
         if (playbackState === PlaybackState.PLAYING) {
             schedulePlaybackSessionProbes();
         }
-    }
-
-    function parsePositiveInteger(value) {
-        var parsed = parseInt(value, 10);
-        if (isNaN(parsed) || parsed <= 0) {
-            return 0;
-        }
-        return parsed;
     }
 
     function getHighestKnownBitrateOption() {

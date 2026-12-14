@@ -22,5 +22,17 @@
         return Runtime.modules[name] || null;
     };
 
+    Runtime.parsePositiveInteger = function (value) {
+        var parsed = parseInt(value, 10);
+        if (isNaN(parsed) || parsed <= 0) {
+            return 0;
+        }
+        return parsed;
+    };
+
+    Runtime.toArray = function (value) {
+        return Object.prototype.toString.call(value) === '[object Array]' ? value : [];
+    };
+
     Runtime.version = '1';
 })(window);

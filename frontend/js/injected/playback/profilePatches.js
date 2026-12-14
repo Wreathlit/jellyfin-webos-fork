@@ -8,13 +8,7 @@
         'pcm_dvd'
     ];
 
-    function parsePositiveInteger(value) {
-        var parsed = parseInt(value, 10);
-        if (isNaN(parsed) || parsed <= 0) {
-            return 0;
-        }
-        return parsed;
-    }
+    var parsePositiveInteger = Runtime.parsePositiveInteger;
 
     function normalizeOptions(options) {
         options = options || {};

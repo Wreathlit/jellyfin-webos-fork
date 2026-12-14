@@ -29,13 +29,8 @@
     }
 
 
-    function parsePositiveInteger(value) {
-        var parsed = parseInt(value, 10);
-        if (isNaN(parsed) || parsed <= 0) {
-            return 0;
-        }
-        return parsed;
-    }
+    var parsePositiveInteger = Runtime.parsePositiveInteger;
+    var toArray = Runtime.toArray;
 
     function isPlaybackInfoUrl(url) {
         return extractItemIdFromPlaybackInfoUrl(url) !== null;
@@ -229,10 +224,6 @@
         }
 
         return changed;
-    }
-
-    function toArray(value) {
-        return value && Object.prototype.toString.call(value) === '[object Array]' ? value : [];
     }
 
     function getMediaSources(payload) {

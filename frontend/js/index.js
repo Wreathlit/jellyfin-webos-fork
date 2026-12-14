@@ -10,8 +10,6 @@ var curr_req = false;
 // clears curr_req before assembling the injection bundle, so from that point on
 // this counter is the only thing that can still cancel a connection.
 var connectGeneration = 0;
-var server_info = false;
-var manifest = false;
 
 var appInfo = {
     deviceId: null,
@@ -606,6 +604,25 @@ function lruStrategy(old_items,max_items,new_item) {
     return result
 }
 
+function handoffWithInjectedBundle(hosturl, expectedServerId) {
+    // Callback style, not promises. Promise is available on the supported
+    // baseline; this is kept because getTextToInject also serves the
+    // loader below, not because promises are unsafe.
+    var generation = connectGeneration;
+    getTextToInject(function (bundle) {
+        if (connectGeneration !== generation) {
+            debugLog("Connection was cancelled while the injection bundle loaded.");
+            return;
+        }
+        handoff(hosturl, bundle, expectedServerId);
+    }, function (error) {
+        console.error(error);
+        displayError(error);
+        hideConnecting();
+        curr_req = false;
+    });
+}
+
 function handleSuccessManifest(data, baseurl) {
     var startUrl = (data && typeof data.start_url === 'string' && data.start_url.length > 0) ? data.start_url : 'index.html';
     // Treat start_url strictly as a server-relative path. Reject absolute URLs,
@@ -638,22 +655,7 @@ function handleSuccessManifest(data, baseurl) {
             debugLog("martin:handleSuccessManifest modified server");
             debugLog(info);
 
-        // Callback style, not promises. Promise is available on the supported
-        // baseline; this is kept because getTextToInject also serves the
-        // sequential loader below, not because promises are unsafe.
-            var manifestGeneration = connectGeneration;
-            getTextToInject(function (bundle) {
-                if (connectGeneration !== manifestGeneration) {
-                    debugLog("Connection was cancelled while the injection bundle loaded.");
-                    return;
-                }
-                handoff(hosturl, bundle, info.id && info.id !== false ? info.id : null);
-            }, function (error) {
-                console.error(error);
-                displayError(error);
-                hideConnecting();
-                curr_req = false;
-            });
+            handoffWithInjectedBundle(hosturl, info.id && info.id !== false ? info.id : null);
             return;
         }
     }
@@ -676,19 +678,7 @@ function handleSuccessManifest(data, baseurl) {
     debugLog("martin:handleSuccessManifest added server");
     debugLog(connected_servers[baseurl]);
 
-    var fallbackGeneration = connectGeneration;
-    getTextToInject(function (bundle) {
-        if (connectGeneration !== fallbackGeneration) {
-            debugLog("Connection was cancelled while the injection bundle loaded.");
-            return;
-        }
-        handoff(hosturl, bundle, null);
-    }, function (error) {
-        console.error(error);
-        displayError(error);
-        hideConnecting();
-        curr_req = false;
-    });
+    handoffWithInjectedBundle(hosturl, null);
 }
 
 function handleAbort() {
