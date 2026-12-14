@@ -1280,6 +1280,81 @@ test('playback diagnostics report VobSub delivery when no PGS stream is present'
     );
 });
 
+// Pointer first-click fix: directly activates visible buttons on pointerdown+up,
+// suppresses the trailing native click, and ignores webOS settings controls.
+test('pointerFirstClick activates visible buttons directly and ignores settings controls', () => {
+    const runtime = loadInjectedRuntime();
+    const doc = runtime.document;
+    runtime.window.innerWidth = 1920;
+    runtime.window.innerHeight = 1080;
+
+    let buttonClicks = 0;
+    const button = runtime.createElement('button', { className: 'emby-button' });
+    button.isConnected = true;
+    button.getClientRects = () => [{ left: 10, top: 10, right: 110, bottom: 50 }];
+    button.getBoundingClientRect = () => ({ left: 10, top: 10, right: 110, bottom: 50 });
+    button.click = () => { buttonClicks++; };
+    doc.body.appendChild(button);
+
+    let downPrevented = false;
+    runtime.window.dispatchEvent({
+        type: 'pointerdown',
+        target: button,
+        pointerId: 1,
+        pointerType: 'mouse',
+        button: 0,
+        clientX: 40,
+        clientY: 25,
+        preventDefault: () => { downPrevented = true; }
+    });
+    assert.strictEqual(downPrevented, true, 'pointerdown on directly-activatable button should be intercepted');
+    assert.strictEqual(buttonClicks, 0, 'activation happens on pointerup, not pointerdown');
+
+    runtime.window.dispatchEvent({
+        type: 'pointerup',
+        target: button,
+        pointerId: 1,
+        pointerType: 'mouse',
+        button: 0,
+        clientX: 42,
+        clientY: 26
+    });
+    assert.strictEqual(buttonClicks, 1, 'pointerup within move threshold should invoke button.click() directly');
+
+    let nativeClickPrevented = false;
+    runtime.window.dispatchEvent({
+        type: 'click',
+        target: button,
+        clientX: 42,
+        clientY: 26,
+        preventDefault: () => { nativeClickPrevented = true; }
+    });
+    assert.strictEqual(nativeClickPrevented, true, 'trailing native click after direct activation must be suppressed');
+
+    // Targets inside .webos-settings-section-root must pass through untouched.
+    const settingsRoot = runtime.createElement('div', { className: 'webos-settings-section-root' });
+    const settingsBtn = runtime.createElement('button', { className: 'emby-button' });
+    settingsBtn.isConnected = true;
+    settingsBtn.getClientRects = () => [{ left: 10, top: 10, right: 110, bottom: 50 }];
+    settingsBtn.getBoundingClientRect = () => ({ left: 10, top: 10, right: 110, bottom: 50 });
+    settingsBtn.click = () => { buttonClicks++; };
+    settingsRoot.appendChild(settingsBtn);
+    doc.body.appendChild(settingsRoot);
+
+    let settingsDownPrevented = false;
+    runtime.window.dispatchEvent({
+        type: 'pointerdown',
+        target: settingsBtn,
+        pointerId: 2,
+        pointerType: 'mouse',
+        button: 0,
+        clientX: 40,
+        clientY: 25,
+        preventDefault: () => { settingsDownPrevented = true; }
+    });
+    assert.strictEqual(settingsDownPrevented, false, 'pointer events inside webOS settings root must not be intercepted');
+});
+
 
 module.exports = async function runInjectedRuntimeTests() {
     for (const testCase of cases) {

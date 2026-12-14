@@ -26,6 +26,8 @@
     var webOSPatchRuntime = window.__JellyfinWebOSPatchRuntime;
     var parsePositiveInteger = webOSPatchRuntime.parsePositiveInteger;
     var toArray = webOSPatchRuntime.toArray;
+    var createManagedObserver = webOSPatchRuntime.createManagedObserver;
+    var elementMatchesSelector = webOSPatchRuntime.elementMatchesSelector;
     var webOSFeatureRegistry = webOSPatchRuntime.get('core.features');
     var parseStoredNumber = webOSFeatureRegistry.parseStoredNumber;
     var webOSMediaStreams = webOSPatchRuntime.get('core.mediaStreams');
@@ -34,6 +36,8 @@
     var webOSPlaybackInfoPatches = webOSPatchRuntime.get('playback.playbackInfoPatches');
     var webOSAssTimeSync = webOSPatchRuntime.get('subtitles.assTimeSync');
     var webOSSubtitleScriptPatches = webOSPatchRuntime.get('subtitles.scriptPatches');
+    var webOSPointerFirstClick = webOSPatchRuntime.get('ui.pointerFirstClick');
+    var webOSHeaderPin = webOSPatchRuntime.get('ui.headerPin');
 
     debugLog('WebOS adapter');
     var PlaybackState = {
@@ -44,23 +48,6 @@
     var playbackState = PlaybackState.IDLE;
     var exitToIdleTimer = null;
     var EXIT_TO_IDLE_TIMEOUT = 2000;
-    var HEADER_PIN_INTERVAL = 12000; // fallback heartbeat only; scroll/resize/hashchange drive normal updates
-    var MIN_HEADER_HEIGHT = 72;
-    var headerPinTimer = null;
-    var headerPinningInitialized = false;
-    var headerPinScheduled = false;
-    var cachedHeaderElement = null;
-    var lastHeaderMeasureTs = 0;
-    var HEADER_MEASURE_INTERVAL = 1500;
-    // Blink round-trips an inline transform through the CSSOM, so a value set as
-    // 'translateY(0)' reads back as 'translateY(0px)'. The pin check compared
-    // against the literal it had just written and so never matched: every header
-    // attribute mutation looked like the pin had been undone, which reset
-    // lastHeaderMeasureTs and forced a fresh offsetHeight measurement, defeating
-    // HEADER_MEASURE_INTERVAL entirely. The neighbouring top/left/right checks
-    // already read back the '0px' form; this one did not. Read tolerantly, since
-    // a serializer that keeps the unitless form is equally valid.
-    var HEADER_PINNED_TRANSFORM = 'translateY(0px)';
     var qualityMenuPatchTimer = null;
     var QUALITY_MENU_EXTRA_BITRATES = [120000000, 100000000, 95000000, 80000000];
     var QUALITY_MENU_LEGACY_CAP_BITRATE = 60000000;
@@ -132,28 +119,6 @@
     var HDR_UI_INFO_CORRECTION_WINDOW_MS = 8000;
     var HDR_UI_INFO_FALLBACK_SCAN_INTERVAL = 500;
     var PLAYBACK_START_FALLBACK_DELAY_MS = 3000;
-    var POINTER_FIRST_CLICK_FOCUS_RESTORE_DELAYS = [0, 40, 120];
-    var POINTER_FIRST_CLICK_SUPPRESS_NATIVE_CLICK_MS = 700;
-    var POINTER_FIRST_CLICK_MAX_MOVE_PX = 14;
-    var POINTER_FIRST_CLICK_LONG_PRESS_CANCEL_MS = 2500;
-    var POINTER_FIRST_CLICK_FOCUS_TARGET_SELECTOR = [
-        'a[href]',
-        'button',
-        'input:not([type="hidden"])',
-        'select',
-        'textarea',
-        '[role="button"]',
-        '[role="link"]',
-        '[role="menuitem"]',
-        '[role="option"]',
-        '[data-action]',
-        '[tabindex]:not([tabindex="-1"])',
-        '.card',
-        '.cardBox',
-        '.listItem',
-        '.itemAction',
-        '.emby-button'
-    ].join(',');
     var playbackDiagnosticsEnabled = webOSFeatureRegistry.getInitialBooleanValue('playbackDiagnosticsEnabled', featureOverrides);
     var disableAssRenderAhead = webOSFeatureRegistry.getInitialBooleanValue('disableAssRenderAhead', featureOverrides);
     var assTimeSyncFixEnabled = webOSFeatureRegistry.getInitialBooleanValue('assTimeSyncFixEnabled', featureOverrides);
@@ -326,14 +291,6 @@
     var pgsMainThreadDrawCount = 0;
     var pgsMainThreadDropCount = 0;
     var pgsMainThreadLastInfo = 'none';
-    var pointerFirstClickFocusInitialized = false;
-    var pointerFirstClickSuppressTarget = null;
-    var pointerFirstClickSuppressUntil = 0;
-    var pointerFirstClickLastDirectTarget = null;
-    var pointerFirstClickLastDirectTs = 0;
-    var pointerFirstClickPending = null;
-    var pointerFirstClickSuppressX = null;
-    var pointerFirstClickSuppressY = null;
     var pauseKeyCompatInitialized = false;
 
     function createRateTracker() {
@@ -374,54 +331,6 @@
                 windowStartTs = 0;
                 count = 0;
             }
-        };
-    }
-    function createManagedObserver(config) {
-        var observer = null;
-        var active = false;
-
-        function ensureCreated() {
-            if (observer) return true;
-            if (!window.MutationObserver) return false;
-            if (!config.handler) return false;
-            observer = new MutationObserver(config.handler);
-            return !!observer;
-        }
-
-        function getTargets() {
-            var result = config.getTargets ? config.getTargets() : null;
-            if (!result) {
-                var body = document.body || document.documentElement;
-                if (body) return [{ target: body, config: { childList: true, subtree: true } }];
-                return [];
-            }
-            return Array.isArray(result) ? result : [result];
-        }
-
-        return {
-            setEnabled: function (enabled) {
-                if (!window.MutationObserver) return;
-                if (!enabled) {
-                    if (observer && active) { observer.disconnect(); active = false; }
-                    if (config.onDisabled) config.onDisabled();
-                    return;
-                }
-                if (!observer && !ensureCreated()) return;
-                if (config.alwaysReconnect || !active) {
-                    if (active) { observer.disconnect(); active = false; }
-                    var targets = getTargets();
-                    for (var i = 0; i < targets.length; i++) {
-                        if (targets[i] && targets[i].target) {
-                            observer.observe(targets[i].target, targets[i].config);
-                        }
-                    }
-                    active = targets.length > 0;
-                }
-                if (config.onEnabled) config.onEnabled();
-            }
-            // create/getObserver/isActive used to be here and had no live
-            // caller: setEnabled(true) creates the observer lazily, and the two
-            // init steps that pre-allocated one changed nothing observable.
         };
     }
 
@@ -544,120 +453,6 @@
         }
     }
 
-    function isHeaderPinnedTransform(value) {
-        return value === HEADER_PINNED_TRANSFORM || value === 'translateY(0)';
-    }
-
-    function headerNeedsPinnedRefresh(header) {
-        if (!header || !header.classList || !header.style) {
-            return true;
-        }
-
-        return header.classList.contains('hide')
-            || header.classList.contains('hidden')
-            || header.classList.contains('skinHeader-hidden')
-            || header.style.position !== 'fixed'
-            || !isHeaderPinnedTransform(header.style.transform)
-            || header.style.opacity === '0'
-            || header.style.visibility === 'hidden';
-    }
-
-    // alwaysReconnect: the header element is replaced as jellyfin-web navigates,
-    // so every enable re-resolves the targets rather than staying bound to a
-    // node that has left the document. getTargets expresses the two-tier
-    // arrangement (the header plus its parent, or the body when there is no
-    // header yet) that this observer used to open-code.
-    var headerPinObserver = createManagedObserver({
-        alwaysReconnect: true,
-        getTargets: function () {
-            var header = getHeaderElement();
-            if (header) {
-                var targets = [{
-                    target: header,
-                    config: { attributes: true, attributeFilter: ['class', 'style'] }
-                }];
-                if (header.parentNode) {
-                    targets.push({ target: header.parentNode, config: { childList: true } });
-                }
-                return targets;
-            }
-
-            var body = document.body || document.documentElement;
-            return body ? [{ target: body, config: { childList: true, subtree: true } }] : [];
-        },
-        handler: function (mutations) {
-            var shouldRescanHeader = false;
-            var shouldSchedule = false;
-
-            for (var i = 0; i < mutations.length; i++) {
-                var mutation = mutations[i];
-                if (mutation.type === 'childList') {
-                    shouldRescanHeader = true;
-                    shouldSchedule = true;
-                    break;
-                }
-
-                if (mutation.type === 'attributes') {
-                    if (headerNeedsPinnedRefresh(mutation.target)) {
-                        shouldSchedule = true;
-                    }
-                }
-            }
-
-            if (shouldRescanHeader) {
-                cachedHeaderElement = null;
-                setHeaderPinObserverEnabled(true);
-            }
-
-            if (shouldSchedule) {
-                lastHeaderMeasureTs = 0;
-                scheduleForceHeaderPinned();
-            }
-        }
-    });
-
-    function setHeaderPinObserverEnabled(enabled) {
-        headerPinObserver.setEnabled(enabled);
-    }
-
-    function setHeaderPinningEnabled(enabled) {
-        if (!document.body) {
-            return;
-        }
-
-        var header = getHeaderElement();
-
-        if (enabled) {
-            document.body.classList.add('webos-force-header-pin');
-            if (header) {
-                header.classList.remove('hide');
-                header.classList.remove('hidden');
-                header.classList.remove('skinHeader-hidden');
-            }
-            scheduleForceHeaderPinned();
-            updateHeaderPinHeartbeat();
-            setHeaderPinObserverEnabled(true);
-            return;
-        }
-
-        document.body.classList.remove('webos-force-header-pin');
-        document.body.style.paddingTop = '';
-        document.documentElement.style.removeProperty('--webos-header-offset');
-        updateHeaderPinHeartbeat();
-        setHeaderPinObserverEnabled(false);
-
-        if (header) {
-            header.style.position = '';
-            header.style.top = '';
-            header.style.left = '';
-            header.style.right = '';
-            header.style.zIndex = '';
-            header.style.transform = '';
-            header.style.opacity = '';
-            header.style.visibility = '';
-        }
-    }
-
     function setPlaybackState(nextState, reason) {
         if (playbackState === nextState) {
             return;
@@ -676,7 +471,7 @@
             }, EXIT_TO_IDLE_TIMEOUT);
         }
 
-        setHeaderPinningEnabled(nextState !== PlaybackState.PLAYING);
+        webOSHeaderPin.setEnabled(nextState !== PlaybackState.PLAYING);
         // The quality action sheet only exists in the player OSD, so there is
         // nothing for this body-wide subtree observer to find outside playback.
         // It used to be switched on and never off, leaving its per-mutation
@@ -1105,470 +900,6 @@
         }
     }
 
-    function scheduleForceHeaderPinned() {
-        if (headerPinScheduled) {
-            return;
-        }
-
-        headerPinScheduled = true;
-        var callback = function () {
-            headerPinScheduled = false;
-            forceHeaderPinned();
-        };
-
-        if (window.requestAnimationFrame) {
-            window.requestAnimationFrame(callback);
-        } else {
-            setTimeout(callback, 16);
-        }
-    }
-
-    function updateHeaderPinHeartbeat() {
-        var shouldRun = playbackState !== PlaybackState.PLAYING && !!document.body;
-
-        if (!shouldRun) {
-            if (headerPinTimer) {
-                clearInterval(headerPinTimer);
-                headerPinTimer = null;
-            }
-            return;
-        }
-
-        if (!headerPinTimer) {
-            headerPinTimer = setInterval(scheduleForceHeaderPinned, HEADER_PIN_INTERVAL);
-        }
-    }
-
-    function getPointerFirstClickViewportWidth() {
-        return window.innerWidth || (document.documentElement && document.documentElement.clientWidth) || (document.body && document.body.clientWidth) || 0;
-    }
-
-    function getPointerFirstClickViewportHeight() {
-        return window.innerHeight || (document.documentElement && document.documentElement.clientHeight) || (document.body && document.body.clientHeight) || 0;
-    }
-
-    function isNodeConnected(node) {
-        if (!node) {
-            return false;
-        }
-
-        if (typeof node.isConnected === 'boolean') {
-            return node.isConnected;
-        }
-
-        var root = document.documentElement || document.body;
-        return !!(root && root.contains && root.contains(node));
-    }
-
-    function isPointerFirstClickEditableElement(element) {
-        var current = element && element.nodeType === 1 ? element : element && element.parentNode;
-        while (current && current.nodeType === 1) {
-            var tagName = current.tagName ? current.tagName.toLowerCase() : '';
-            var role = current.getAttribute ? (current.getAttribute('role') || '').toLowerCase() : '';
-            var type = current.getAttribute ? (current.getAttribute('type') || '').toLowerCase() : '';
-
-            if (tagName === 'textarea' || current.isContentEditable) {
-                return true;
-            }
-
-            if (tagName === 'input' && type !== 'button' && type !== 'submit' && type !== 'reset' && type !== 'checkbox' && type !== 'radio') {
-                return true;
-            }
-
-            if (role === 'textbox' || role === 'spinbutton' || role === 'slider') {
-                return true;
-            }
-
-            current = current.parentNode;
-        }
-
-        return false;
-    }
-
-    function isPointerFirstClickVisible(element) {
-        if (!element || !element.getBoundingClientRect || !element.getClientRects || !element.getClientRects().length) {
-            return false;
-        }
-
-        var rect = element.getBoundingClientRect();
-        return rect.right > 0
-            && rect.bottom > 0
-            && rect.left < getPointerFirstClickViewportWidth()
-            && rect.top < getPointerFirstClickViewportHeight();
-    }
-
-    function closestPointerFirstClickTarget(node) {
-        var current = node && node.nodeType === 1 ? node : node && node.parentNode;
-        while (current && current.nodeType === 1 && current !== document.body && current !== document.documentElement) {
-            if (elementMatchesSelector(current, POINTER_FIRST_CLICK_FOCUS_TARGET_SELECTOR)) {
-                return current;
-            }
-            current = current.parentNode;
-        }
-
-        return null;
-    }
-
-    function isPointerFirstClickDisabled(element) {
-        if (!element) {
-            return true;
-        }
-
-        if (element.disabled) {
-            return true;
-        }
-
-        if (element.getAttribute && element.getAttribute('aria-disabled') === 'true') {
-            return true;
-        }
-
-        return !!(element.classList && (element.classList.contains('disabled') || element.classList.contains('is-disabled')));
-    }
-
-    function canPointerFirstClickDirectlyActivate(element) {
-        if (!element || !element.click || isPointerFirstClickDisabled(element) || isPointerFirstClickEditableElement(element)) {
-            return false;
-        }
-
-        var tagName = element.tagName ? element.tagName.toLowerCase() : '';
-        var role = element.getAttribute ? (element.getAttribute('role') || '').toLowerCase() : '';
-
-        return tagName === 'a'
-            || tagName === 'button'
-            || tagName === 'input'
-            || role === 'button'
-            || role === 'link'
-            || role === 'menuitem'
-            || role === 'option'
-            || !!(element.getAttribute && element.getAttribute('data-action'))
-            || !!(element.classList && (
-                element.classList.contains('card')
-                || element.classList.contains('cardBox')
-                || element.classList.contains('listItem')
-                || element.classList.contains('itemAction')
-                || element.classList.contains('emby-button')
-            ));
-    }
-
-    function collectPointerFirstClickScrollState(element) {
-        var states = [];
-        var seen = [];
-
-        function addNode(node) {
-            if (!node || seen.indexOf(node) !== -1) {
-                return;
-            }
-            seen.push(node);
-            states.push({
-                node: node,
-                left: node.scrollLeft || 0,
-                top: node.scrollTop || 0
-            });
-        }
-
-        addNode(document.scrollingElement || document.documentElement || document.body);
-
-        var current = element && element.parentNode;
-        while (current && current.nodeType === 1) {
-            if (current.scrollHeight > current.clientHeight || current.scrollWidth > current.clientWidth) {
-                addNode(current);
-            }
-            current = current.parentNode;
-        }
-
-        return states;
-    }
-
-    function restorePointerFirstClickScrollState(states) {
-        if (!states) {
-            return;
-        }
-
-        for (var i = 0; i < states.length; i++) {
-            if (!states[i].node) {
-                continue;
-            }
-            states[i].node.scrollLeft = states[i].left;
-            states[i].node.scrollTop = states[i].top;
-        }
-    }
-
-    function schedulePointerFirstClickScrollRestore(target, states) {
-        for (var i = 0; i < POINTER_FIRST_CLICK_FOCUS_RESTORE_DELAYS.length; i++) {
-            setTimeout(function () {
-                if (isNodeConnected(target)) {
-                    restorePointerFirstClickScrollState(states);
-                }
-            }, POINTER_FIRST_CLICK_FOCUS_RESTORE_DELAYS[i]);
-        }
-    }
-
-    function focusPointerFirstClickTargetWithoutScroll(target) {
-        if (!target || !target.focus) {
-            return;
-        }
-
-        var states = collectPointerFirstClickScrollState(target);
-        try {
-            target.focus({ preventScroll: true });
-        } catch (error) {
-            try {
-                target.focus();
-            } catch (focusError) {
-                return;
-            }
-        }
-
-        restorePointerFirstClickScrollState(states);
-        schedulePointerFirstClickScrollRestore(target, states);
-    }
-
-    function getPointerFirstClickEventPoint(event) {
-        return {
-            x: event && typeof event.clientX === 'number' ? event.clientX : null,
-            y: event && typeof event.clientY === 'number' ? event.clientY : null
-        };
-    }
-
-    function hasPointerFirstClickMovedTooFar(pending, event) {
-        if (!pending || !event || typeof event.clientX !== 'number' || typeof event.clientY !== 'number'
-            || typeof pending.x !== 'number' || typeof pending.y !== 'number') {
-            return false;
-        }
-
-        var dx = event.clientX - pending.x;
-        var dy = event.clientY - pending.y;
-        return ((dx * dx) + (dy * dy)) > (POINTER_FIRST_CLICK_MAX_MOVE_PX * POINTER_FIRST_CLICK_MAX_MOVE_PX);
-    }
-
-    function suppressPointerFirstClickNativeClick(target, event) {
-        var point = getPointerFirstClickEventPoint(event);
-        pointerFirstClickSuppressTarget = target;
-        pointerFirstClickSuppressUntil = Date.now() + POINTER_FIRST_CLICK_SUPPRESS_NATIVE_CLICK_MS;
-        pointerFirstClickSuppressX = point.x;
-        pointerFirstClickSuppressY = point.y;
-    }
-
-    function isPointerFirstClickDuplicateDirectActivation(target) {
-        return pointerFirstClickLastDirectTarget === target && (Date.now() - pointerFirstClickLastDirectTs) < 350;
-    }
-
-    function markPointerFirstClickDirectActivation(target) {
-        pointerFirstClickLastDirectTarget = target;
-        pointerFirstClickLastDirectTs = Date.now();
-    }
-
-    function stopPointerFirstClickOriginalEvent(event) {
-        if (event.preventDefault) {
-            event.preventDefault();
-        }
-        if (event.stopImmediatePropagation) {
-            event.stopImmediatePropagation();
-        } else if (event.stopPropagation) {
-            event.stopPropagation();
-        }
-    }
-
-    function isPointerFirstClickSuppressedNativeClick(event) {
-        if (!pointerFirstClickSuppressTarget || Date.now() > pointerFirstClickSuppressUntil) {
-            return false;
-        }
-
-        var target = closestPointerFirstClickTarget(event.target);
-        var targetMatches = target === pointerFirstClickSuppressTarget
-            || (pointerFirstClickSuppressTarget.contains && pointerFirstClickSuppressTarget.contains(event.target));
-        if (targetMatches) {
-            return true;
-        }
-
-        if (typeof pointerFirstClickSuppressX === 'number'
-            && typeof pointerFirstClickSuppressY === 'number'
-            && typeof event.clientX === 'number'
-            && typeof event.clientY === 'number') {
-            var dx = event.clientX - pointerFirstClickSuppressX;
-            var dy = event.clientY - pointerFirstClickSuppressY;
-            return ((dx * dx) + (dy * dy)) <= (POINTER_FIRST_CLICK_MAX_MOVE_PX * POINTER_FIRST_CLICK_MAX_MOVE_PX);
-        }
-
-        return false;
-    }
-
-    function clearPointerFirstClickSuppression() {
-        pointerFirstClickSuppressTarget = null;
-        pointerFirstClickSuppressUntil = 0;
-        pointerFirstClickSuppressX = null;
-        pointerFirstClickSuppressY = null;
-    }
-
-    function directlyActivatePointerFirstClickTarget(target, event, scrollStates) {
-        if (isPointerFirstClickDuplicateDirectActivation(target)) {
-            stopPointerFirstClickOriginalEvent(event);
-            return;
-        }
-
-        var states = scrollStates || collectPointerFirstClickScrollState(target);
-        markPointerFirstClickDirectActivation(target);
-        stopPointerFirstClickOriginalEvent(event);
-        restorePointerFirstClickScrollState(states);
-        target.click();
-        suppressPointerFirstClickNativeClick(target, event);
-        restorePointerFirstClickScrollState(states);
-        schedulePointerFirstClickScrollRestore(target, states);
-    }
-
-    function clearPointerFirstClickPending() {
-        pointerFirstClickPending = null;
-    }
-
-    function isPointerFirstClickPendingLongPress(event) {
-        return !!(pointerFirstClickPending
-            && pointerFirstClickPending.startedAt
-            && (Date.now() - pointerFirstClickPending.startedAt) > POINTER_FIRST_CLICK_LONG_PRESS_CANCEL_MS);
-    }
-
-    function eventMatchesPointerFirstClickPending(event) {
-        if (!pointerFirstClickPending || !event) {
-            return false;
-        }
-
-        if (isPointerFirstClickPendingLongPress(event)) {
-            return false;
-        }
-
-        if (pointerFirstClickPending.eventType === 'pointer'
-            && typeof event.pointerId !== 'undefined'
-            && event.pointerId !== pointerFirstClickPending.pointerId) {
-            return false;
-        }
-
-        return !hasPointerFirstClickMovedTooFar(pointerFirstClickPending, event);
-    }
-
-    function shouldHandlePointerFirstClickEvent(event) {
-        if (!event || event.defaultPrevented) {
-            return false;
-        }
-
-        if (isModifiedPointerFirstClickEvent(event)) {
-            return false;
-        }
-
-        if (event.type === 'mousedown' && typeof event.button === 'number' && event.button !== 0) {
-            return false;
-        }
-
-        if (event.type === 'pointerdown') {
-            if (event.isPrimary === false) {
-                return false;
-            }
-            if (typeof event.button === 'number' && event.button !== 0) {
-                return false;
-            }
-            if (event.pointerType && event.pointerType !== 'mouse' && event.pointerType !== 'pen') {
-                return false;
-            }
-        }
-
-        if (isInsideWebOSSettingsRoot(event.target)) {
-            return false;
-        }
-
-        return true;
-    }
-
-    function isModifiedPointerFirstClickEvent(event) {
-        return !!(event && (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey));
-    }
-
-    function shouldSuppressPointerFirstClickCompatMouseDown(event) {
-        return !!(event
-            && event.type === 'mousedown'
-            && pointerFirstClickPending
-            && pointerFirstClickPending.eventType === 'pointer');
-    }
-
-    function handlePointerFirstClickDown(event) {
-        if (shouldSuppressPointerFirstClickCompatMouseDown(event)) {
-            stopPointerFirstClickOriginalEvent(event);
-            return;
-        }
-
-        if (!shouldHandlePointerFirstClickEvent(event)) {
-            return;
-        }
-
-        var target = closestPointerFirstClickTarget(event.target);
-        if (!target || !isPointerFirstClickVisible(target) || isPointerFirstClickDisabled(target)) {
-            return;
-        }
-
-        if (!canPointerFirstClickDirectlyActivate(target)) {
-            focusPointerFirstClickTargetWithoutScroll(target);
-            return;
-        }
-
-        var point = getPointerFirstClickEventPoint(event);
-        pointerFirstClickPending = {
-            target: target,
-            x: point.x,
-            y: point.y,
-            pointerId: typeof event.pointerId !== 'undefined' ? event.pointerId : null,
-            eventType: event.type === 'pointerdown' ? 'pointer' : 'mouse',
-            startedAt: Date.now(),
-            scrollStates: collectPointerFirstClickScrollState(target)
-        };
-        stopPointerFirstClickOriginalEvent(event);
-    }
-
-    function handlePointerFirstClickUp(event) {
-        if (!eventMatchesPointerFirstClickPending(event)) {
-            if (pointerFirstClickPending && isPointerFirstClickPendingLongPress(event)) {
-                suppressPointerFirstClickNativeClick(pointerFirstClickPending.target, event);
-                stopPointerFirstClickOriginalEvent(event);
-            }
-            clearPointerFirstClickPending();
-            return;
-        }
-
-        var pending = pointerFirstClickPending;
-        clearPointerFirstClickPending();
-        if (!pending.target || !isNodeConnected(pending.target) || isPointerFirstClickDisabled(pending.target)) {
-            return;
-        }
-
-        directlyActivatePointerFirstClickTarget(pending.target, event, pending.scrollStates);
-    }
-
-    function handlePointerFirstClickCancel() {
-        clearPointerFirstClickPending();
-    }
-
-    function handlePointerFirstClickNativeClick(event) {
-        if (!pointerFirstClickSuppressTarget || Date.now() > pointerFirstClickSuppressUntil) {
-            clearPointerFirstClickSuppression();
-            return;
-        }
-
-        if (isPointerFirstClickSuppressedNativeClick(event)) {
-            stopPointerFirstClickOriginalEvent(event);
-            clearPointerFirstClickSuppression();
-        }
-    }
-
-    function initPointerFirstClickFocusFix() {
-        if (pointerFirstClickFocusInitialized) {
-            return;
-        }
-        pointerFirstClickFocusInitialized = true;
-
-        window.addEventListener('pointerdown', handlePointerFirstClickDown, true);
-        window.addEventListener('pointerup', handlePointerFirstClickUp, true);
-        window.addEventListener('pointercancel', handlePointerFirstClickCancel, true);
-        window.addEventListener('mousedown', handlePointerFirstClickDown, true);
-        window.addEventListener('mouseup', handlePointerFirstClickUp, true);
-        window.addEventListener('click', handlePointerFirstClickNativeClick, true);
-    }
-
     function initPauseKeyCompat() {
         if (pauseKeyCompatInitialized || !window.addEventListener) {
             return;
@@ -1584,7 +915,7 @@
             if (!event || event.defaultPrevented || event.keyCode !== 19 || event.code) {
                 return;
             }
-            if (isPointerFirstClickEditableElement(event.target)) {
+            if (webOSPointerFirstClick.isEditableElement(event.target)) {
                 return;
             }
             try {
@@ -3485,15 +2816,6 @@
         return !!anchor && !hasClassInAncestry(anchor, 'hide');
     }
 
-    function elementMatchesSelector(element, selector) {
-        if (!element || element.nodeType !== 1) {
-            return false;
-        }
-
-        var matches = element.matches || element.webkitMatchesSelector || element.msMatchesSelector;
-        return !!(matches && matches.call(element, selector));
-    }
-
     function isPlaybackSettingsMutationNode(node) {
         if (!node || node.nodeType !== 1) {
             return false;
@@ -3689,101 +3011,6 @@
         }
 
         scheduleSettingsInjectionObserverRecheck();
-    }
-
-    function getHeaderElement() {
-        if (cachedHeaderElement && cachedHeaderElement.isConnected) {
-            return cachedHeaderElement;
-        }
-
-        cachedHeaderElement = document.querySelector('.skinHeader')
-            || document.querySelector('.appHeader')
-            || document.querySelector('.headerTabs');
-        return cachedHeaderElement;
-    }
-
-    function forceHeaderPinned() {
-        if (playbackState === PlaybackState.PLAYING || !document.body) {
-            return;
-        }
-
-        var header = getHeaderElement();
-        if (!header) {
-            cachedHeaderElement = null;
-            return;
-        }
-
-        header.classList.remove('hide');
-        header.classList.remove('hidden');
-        header.classList.remove('skinHeader-hidden');
-        if (header.style.position !== 'fixed') {
-            header.style.position = 'fixed';
-        }
-        if (header.style.top !== '0px') {
-            header.style.top = '0';
-        }
-        if (header.style.left !== '0px') {
-            header.style.left = '0';
-        }
-        if (header.style.right !== '0px') {
-            header.style.right = '0';
-        }
-        if (header.style.zIndex !== '9999') {
-            header.style.zIndex = '9999';
-        }
-        if (!isHeaderPinnedTransform(header.style.transform)) {
-            header.style.transform = HEADER_PINNED_TRANSFORM;
-        }
-        if (header.style.opacity !== '1') {
-            header.style.opacity = '1';
-        }
-        if (header.style.visibility !== 'visible') {
-            header.style.visibility = 'visible';
-        }
-
-        var now = Date.now();
-        var currentOffset = document.documentElement.style.getPropertyValue('--webos-header-offset');
-        var shouldMeasure = !currentOffset || (now - lastHeaderMeasureTs) >= HEADER_MEASURE_INTERVAL;
-        var headerOffset = currentOffset;
-
-        if (shouldMeasure) {
-            var headerHeight = header.offsetHeight || MIN_HEADER_HEIGHT;
-            if (headerHeight < MIN_HEADER_HEIGHT) {
-                headerHeight = MIN_HEADER_HEIGHT;
-            }
-            headerOffset = headerHeight + 'px';
-            lastHeaderMeasureTs = now;
-        }
-
-        if (!headerOffset) {
-            headerOffset = MIN_HEADER_HEIGHT + 'px';
-        }
-
-        if (document.documentElement.style.getPropertyValue('--webos-header-offset') !== headerOffset) {
-            document.documentElement.style.setProperty('--webos-header-offset', headerOffset);
-        }
-        if (document.body.style.paddingTop !== 'var(--webos-header-offset)') {
-            document.body.style.paddingTop = 'var(--webos-header-offset)';
-        }
-    }
-
-    function initHeaderPinning() {
-        if (headerPinningInitialized) {
-            return;
-        }
-        headerPinningInitialized = true;
-
-        window.addEventListener('scroll', scheduleForceHeaderPinned, true);
-        window.addEventListener('resize', function () {
-            lastHeaderMeasureTs = 0;
-            scheduleForceHeaderPinned();
-        });
-        window.addEventListener('hashchange', function () {
-            cachedHeaderElement = null;
-            lastHeaderMeasureTs = 0;
-            scheduleForceHeaderPinned();
-        });
-        setHeaderPinningEnabled(true);
     }
 
     function formatMbpsLabel(bitrate) {
@@ -6508,7 +5735,11 @@
     }
 
     var initSteps = [
-        ['header-pinning', initHeaderPinning],
+        ['header-pinning', function () {
+            webOSHeaderPin.init({
+                isPlaying: function () { return playbackState === PlaybackState.PLAYING; }
+            });
+        }],
         ['playback-diagnostics-settings', loadPersistedPlaybackDiagnosticsSettings],
         ['hdr-settings', loadPersistedHdrSettings],
         ['ass-renderer-options', syncAssRendererOptions],
@@ -6517,7 +5748,11 @@
         ['pgs-main-thread-stats', syncPgsMainThreadStatsHelper],
         ['pgs-render-guard', syncPgsRenderGuard],
         ['pgs-renderer-options', syncPgsRendererOptionsHelper],
-        ['pointer-first-click', initPointerFirstClickFocusFix],
+        ['pointer-first-click', function () {
+            webOSPointerFirstClick.init({
+                shouldIgnoreTarget: isInsideWebOSSettingsRoot
+            });
+        }],
         ['pause-key-compat', initPauseKeyCompat],
         ['ass-script-interception', initAssScriptInterception],
         ['ass-renderer-interception', initAssRendererInterception],

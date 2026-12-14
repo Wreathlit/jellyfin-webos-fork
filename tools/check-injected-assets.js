@@ -65,7 +65,9 @@ assertScriptBefore('js/injected/core/mediaStreams.js', 'js/injected/playback/pro
 assertScriptBefore('js/injected/playback/profilePatches.js', 'js/injected/playback/hdrDecisions.js');
 assertScriptBefore('js/injected/playback/hdrDecisions.js', 'js/injected/playback/playbackInfoPatches.js');
 assertScriptBefore('js/injected/playback/playbackInfoPatches.js', 'js/injected/subtitles/scriptPatches.js');
-assertScriptBefore('js/injected/subtitles/scriptPatches.js', 'js/webOS.js');
+assertScriptBefore('js/injected/subtitles/scriptPatches.js', 'js/injected/ui/pointerFirstClick.js');
+assertScriptBefore('js/injected/ui/pointerFirstClick.js', 'js/injected/ui/headerPin.js');
+assertScriptBefore('js/injected/ui/headerPin.js', 'js/webOS.js');
 
 for (let i = 0; i < assets.length; i++) {
     const asset = assets[i];
