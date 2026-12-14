@@ -152,12 +152,28 @@ const root = path.resolve(__dirname, '..', '..');
     probeInput.setAttribute('type', 'checkbox');
     probeInput.setAttribute('data-a', '1');
     probeInput.setAttribute('data-b', '2');
+    probeInput.setAttribute('data-url', 'a.b');
+    probeInput.setAttribute('tabindex', '0');
     probeInput.className = 'probe-flag extra-flag';
+    const probeHidden = doc.createElement('input');
+    probeHidden.setAttribute('type', 'hidden');
+    probeHidden.setAttribute('tabindex', '-1');
+    const probeContainer = doc.createElement('div');
+    probeContainer.className = 'videoPlayerContainer';
+    const probeJassubWrap = doc.createElement('div');
+    probeJassubWrap.className = 'JASSUB';
+    const probeCanvas = doc.createElement('canvas');
+    probeJassubWrap.appendChild(probeCanvas);
+    probeContainer.appendChild(probeJassubWrap);
     doc.body.appendChild(probeLink);
     doc.body.appendChild(probeButton);
     doc.body.appendChild(probeInput);
+    doc.body.appendChild(probeHidden);
+    doc.body.appendChild(probeContainer);
 
     assert.strictEqual(doc.querySelector('a[href]'), probeLink, 'compound tag[attr] selector must match');
+    assert.strictEqual(doc.querySelector('a[href="#details"]'), probeLink, 'attribute value containing # must not break splitting');
+    assert.strictEqual(doc.querySelector('[data-url="a.b"]'), probeInput, 'attribute value containing . must not break splitting');
     assert.strictEqual(doc.querySelector('button.selected'), probeButton, 'compound tag.class selector must match');
     assert.strictEqual(
         doc.querySelector('input#probeFlag.probe-flag[type="checkbox"]'),
@@ -183,6 +199,26 @@ const root = path.resolve(__dirname, '..', '..');
         doc.querySelector('[data-a="1"][data-b="2"]'),
         probeInput,
         'tagless compound [attr1][attr2] selector must match'
+    );
+    assert.strictEqual(
+        doc.querySelector('input:not([type="hidden"])'),
+        probeInput,
+        ':not(...) negation must match non-hidden inputs'
+    );
+    assert.strictEqual(
+        probeHidden.matches('input:not([type="hidden"])'),
+        false,
+        ':not([type="hidden"]) must exclude hidden inputs'
+    );
+    assert.strictEqual(
+        doc.querySelector('[tabindex]:not([tabindex="-1"])'),
+        probeInput,
+        '[tabindex]:not([tabindex="-1"]) must match focusable tabindex'
+    );
+    assert.strictEqual(
+        doc.querySelector('.videoPlayerContainer [class*="jassub" i] canvas'),
+        probeCanvas,
+        'descendant combinator with case-insensitive attribute substring must match'
     );
 
     const listenerOrder = [];

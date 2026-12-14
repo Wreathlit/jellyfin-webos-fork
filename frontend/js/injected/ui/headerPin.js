@@ -270,7 +270,6 @@
 
     Runtime.define('ui.headerPin', {
         init: init,
-        setEnabled: setEnabled,
-        scheduleForcePinned: scheduleForcePinned
+        setEnabled: setEnabled
     });
 })(window);

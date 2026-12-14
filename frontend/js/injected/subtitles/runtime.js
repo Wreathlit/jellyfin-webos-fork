@@ -82,7 +82,6 @@
     var pgsTimeLastClampInfo = 'none';
     var pgsTimeBackwardCount = 0;
     var pgsTimeMaxBackwardMs = 0;
-    var pgsTimeLastBackwardInfo = 'none';
     var pgsAsyncRequestCount = 0;
     var pgsAsyncDrawCount = 0;
     var pgsAsyncStaleDropCount = 0;
@@ -159,11 +158,12 @@
         var nextTime = rawTime;
         if (typeof entry.lastTime === 'number' && rawTime < entry.lastTime) {
             var backwardsBy = entry.lastTime - rawTime;
+            var backwardsInfo = 'none';
             if (namespace === 'pgs') {
                 var backwardsMs = Math.round(backwardsBy * 1000);
                 pgsTimeBackwardCount++;
                 pgsTimeMaxBackwardMs = Math.max(pgsTimeMaxBackwardMs, backwardsMs);
-                pgsTimeLastBackwardInfo = backwardsMs.toString() + 'ms';
+                backwardsInfo = backwardsMs.toString() + 'ms';
             }
             if (rawTime + ASS_TIME_SYNC_BACKWARD_TOLERANCE_SECONDS < entry.lastTime
                 && !shouldBypassMonotonicMediaTimeClamp(video)
@@ -171,7 +171,7 @@
                 nextTime = entry.lastTime;
                 if (namespace === 'pgs') {
                     pgsTimeClampCount++;
-                    pgsTimeLastClampInfo = pgsTimeLastBackwardInfo;
+                    pgsTimeLastClampInfo = backwardsInfo;
                 }
             }
         }

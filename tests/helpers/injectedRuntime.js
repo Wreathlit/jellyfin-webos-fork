@@ -193,12 +193,126 @@ function createStyle() {
     return style;
 }
 
-// Selector support is intentionally limited to what the bundle uses: a
-// comma-separated list of compound selectors made of tag names, #id, .class,
-// [attr], [attr="value"], and [attr*="value" i].
+// Selector support covers the subset the bundle actually queries: comma lists,
+// descendant combinators, compound tag/#id/.class/[attr]/[attr="val"]/
+// [attr*="val" i], and :not(<compound>) negations, while respecting brackets,
+// parentheses, and quoted attribute values.
+function splitTopLevelSelector(selector, isDelimiter) {
+    const parts = [];
+    let current = '';
+    let bracketDepth = 0;
+    let parenDepth = 0;
+    let quote = '';
+
+    for (let i = 0; i < selector.length; i++) {
+        const ch = selector.charAt(i);
+        if (quote) {
+            current += ch;
+            if (ch === quote) {
+                quote = '';
+            }
+            continue;
+        }
+        if (ch === '"' || ch === '\'') {
+            quote = ch;
+            current += ch;
+            continue;
+        }
+        if (ch === '[') {
+            bracketDepth++;
+            current += ch;
+            continue;
+        }
+        if (ch === ']') {
+            if (bracketDepth > 0) {
+                bracketDepth--;
+            }
+            current += ch;
+            continue;
+        }
+        if (ch === '(') {
+            parenDepth++;
+            current += ch;
+            continue;
+        }
+        if (ch === ')') {
+            if (parenDepth > 0) {
+                parenDepth--;
+            }
+            current += ch;
+            continue;
+        }
+        if (bracketDepth === 0 && parenDepth === 0 && isDelimiter(ch)) {
+            if (current.trim()) {
+                parts.push(current.trim());
+            }
+            current = '';
+            continue;
+        }
+        current += ch;
+    }
+
+    if (current.trim()) {
+        parts.push(current.trim());
+    }
+    return parts;
+}
+
+function tokenizeCompoundSelector(selector) {
+    const tokens = [];
+    let current = '';
+    let bracketDepth = 0;
+    let parenDepth = 0;
+    let quote = '';
+
+    for (let i = 0; i < selector.length; i++) {
+        const ch = selector.charAt(i);
+        if (quote) {
+            current += ch;
+            if (ch === quote) {
+                quote = '';
+            }
+            continue;
+        }
+        if (ch === '"' || ch === '\'') {
+            quote = ch;
+            current += ch;
+            continue;
+        }
+        if (bracketDepth === 0 && parenDepth === 0 && current
+            && (ch === '#' || ch === '.' || ch === '[' || ch === ':')) {
+            tokens.push(current);
+            current = '';
+        }
+        if (ch === '[') {
+            bracketDepth++;
+        } else if (ch === ']' && bracketDepth > 0) {
+            bracketDepth--;
+        } else if (ch === '(') {
+            parenDepth++;
+        } else if (ch === ')' && parenDepth > 0) {
+            parenDepth--;
+        }
+        current += ch;
+    }
+
+    if (current) {
+        tokens.push(current);
+    }
+    return tokens;
+}
+
 function matchesSelectorPart(element, part) {
     if (!part) {
         return false;
+    }
+
+    if (part.charAt(0) === ':') {
+        const notMatch = /^:not\((.*)\)$/i.exec(part);
+        if (!notMatch) {
+            return false;
+        }
+        return !matchesSimpleSelector(element, notMatch[1]);
     }
 
     if (part.charAt(0) === '#') {
@@ -210,20 +324,25 @@ function matchesSelectorPart(element, part) {
     }
 
     if (part.charAt(0) === '[') {
-        const attributeMatch = /^\[([^\]=*~|^$]+)(?:(\*)?=\s*"?([^\]"]*)"?(?:\s+(i))?)?\]$/i.exec(part);
+        const attributeMatch = /^\[([^\]=*~|^$]+)(?:(\*)?=\s*(?:"([^"]*)"|'([^']*)'|([^\s\]]+))(?:\s+(i))?)?\]$/i.exec(part);
         if (!attributeMatch) {
             return false;
         }
         const value = element.getAttribute(attributeMatch[1]);
-        if (attributeMatch[3] === undefined) {
+        const rawExpected = attributeMatch[3] !== undefined
+            ? attributeMatch[3]
+            : attributeMatch[4] !== undefined
+                ? attributeMatch[4]
+                : attributeMatch[5];
+        if (rawExpected === undefined) {
             return value !== null;
         }
         if (value === null) {
             return false;
         }
-        const caseInsensitive = !!attributeMatch[4];
+        const caseInsensitive = !!attributeMatch[6];
         const actual = caseInsensitive ? value.toLowerCase() : value;
-        const expected = caseInsensitive ? attributeMatch[3].toLowerCase() : attributeMatch[3];
+        const expected = caseInsensitive ? rawExpected.toLowerCase() : rawExpected;
         if (attributeMatch[2] === '*') {
             return actual.indexOf(expected) !== -1;
         }
@@ -239,7 +358,7 @@ function matchesSimpleSelector(element, selector) {
         return false;
     }
 
-    const parts = selector.split(/(?=[#.\[])/).filter(Boolean);
+    const parts = tokenizeCompoundSelector(selector);
     if (!parts.length) {
         return false;
     }
@@ -251,9 +370,37 @@ function matchesSimpleSelector(element, selector) {
     return true;
 }
 
+function matchesComplexSelector(element, selector) {
+    const chain = splitTopLevelSelector(selector, function (ch) {
+        return /\s/.test(ch);
+    });
+    if (!chain.length || !matchesSimpleSelector(element, chain[chain.length - 1])) {
+        return false;
+    }
+
+    let ancestor = element.parentNode;
+    for (let i = chain.length - 2; i >= 0; i--) {
+        let matched = false;
+        while (ancestor && ancestor.nodeType === 1) {
+            if (matchesSimpleSelector(ancestor, chain[i])) {
+                matched = true;
+                ancestor = ancestor.parentNode;
+                break;
+            }
+            ancestor = ancestor.parentNode;
+        }
+        if (!matched) {
+            return false;
+        }
+    }
+    return true;
+}
+
 function matchesSelector(element, selector) {
-    return selector.split(',').some(function (candidate) {
-        return matchesSimpleSelector(element, candidate);
+    return splitTopLevelSelector(selector, function (ch) {
+        return ch === ',';
+    }).some(function (candidate) {
+        return matchesComplexSelector(element, candidate);
     });
 }
 

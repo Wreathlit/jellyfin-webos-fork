@@ -843,10 +843,12 @@ Approach:
 - **VobSub diagnostics**: when no PGS stream is present, the diagnostics overlay
   reports `vobsub:<delivery>` for client-rendered `vobsub`/`dvdsub`/`dvd_subtitle`
   tracks.
-- **webOS 6 Pause key shim**: `initPauseKeyCompat()` in `webOS.js` fills
-  `event.code = 'Pause'` (and missing/`'Unidentified'` `event.key`) during
-  capture when a remote Pause press arrives as `keyCode === 19` with an empty or
-  `'Unidentified'` `code` outside editable elements.
+- **webOS 6 Pause key shim**: `initPauseKeyCompat()` in `webOS.js` independently
+  fills missing or `'Unidentified'` `event.code` and `event.key` with `'Pause'`
+  during capture when a remote Pause press arrives as `keyCode === 19` outside
+  text input controls (intentionally allowing `<input type="range">` /
+  `role="slider"` OSD controls so Pause still works while seek or volume sliders
+  hold focus).
 
 Status: verified against Jellyfin `v12.4` server/web sources and covered by unit
 tests; pending real-device soak on a live Jellyfin 12 server.

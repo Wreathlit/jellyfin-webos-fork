@@ -40,30 +40,83 @@
         hdrSliders: []
     };
 
+    var CHECKBOX_GROUP_SPECS = [
+        { key: 'audio', className: 'webos-settings-group-audio', title: 'webOS audio' },
+        { key: 'ass', className: 'webos-settings-group-ass', title: 'webOS ASS subtitles' },
+        { key: 'pgs', className: 'webos-settings-group-pgs', title: 'webOS PGS subtitles', legacyPgsOnly: true },
+        { key: 'diagnostics', className: 'webos-settings-group-diagnostics', title: 'webOS diagnostics' }
+    ];
+
+    function getCheckboxGroupSpec(groupKey) {
+        for (var i = 0; i < CHECKBOX_GROUP_SPECS.length; i++) {
+            if (CHECKBOX_GROUP_SPECS[i].key === groupKey) {
+                return CHECKBOX_GROUP_SPECS[i];
+            }
+        }
+        return null;
+    }
+
+    function isCheckboxGroupActive(groupKey, legacyPgsVisible) {
+        var spec = getCheckboxGroupSpec(groupKey);
+        if (!spec) {
+            return false;
+        }
+        return !spec.legacyPgsOnly || !!legacyPgsVisible;
+    }
+
     function createCheckboxControlContainer(checkboxClassName, title, description) {
         var container = document.createElement('div');
         container.className = 'checkboxContainer checkboxContainer-withDescription webos-settings-control';
+        // Keep the static <input is="emby-checkbox"> markup parsed via innerHTML
+        // so customized built-in element upgrade works across Chromium 68+/webOS,
+        // then assign registry text via textContent to avoid HTML interpolation.
         container.innerHTML = '<label>' +
             '<input type="checkbox" is="emby-checkbox" class="' + checkboxClassName + '" />' +
-            '<span>' + title + '</span>' +
+            '<span class="webos-settings-control-title"></span>' +
             '</label>' +
-            '<div class="fieldDescription checkboxFieldDescription">' + description + '</div>';
+            '<div class="fieldDescription checkboxFieldDescription"></div>';
+        var titleEl = container.querySelector('.webos-settings-control-title');
+        if (titleEl) {
+            titleEl.textContent = title;
+        }
+        var descEl = container.querySelector('.checkboxFieldDescription');
+        if (descEl) {
+            descEl.textContent = description;
+        }
         return container;
     }
 
     function createHdrSliderControlContainer(sliderSpec) {
         var container = document.createElement('div');
         container.className = 'checkboxContainer checkboxContainer-withDescription ' + sliderSpec.controlClass;
-        container.innerHTML = '<label class="webos-hdr-ui-dim-header">' +
-            '<span>' + sliderSpec.definition.title + '</span>' +
-            '<span class="' + sliderSpec.valueClass + '"></span>' +
-            '</label>' +
-            '<div class="webos-hdr-ui-dim-slider-wrap">' +
-            '<input type="range" class="' + sliderSpec.sliderClass + '" min="' + sliderSpec.minPercent.toString() + '" max="' + sliderSpec.maxPercent.toString() + '" step="1" />' +
-            '</div>' +
-            '<div class="fieldDescription checkboxFieldDescription">' +
-            sliderSpec.definition.description +
-            '</div>';
+
+        var label = document.createElement('label');
+        label.className = 'webos-hdr-ui-dim-header';
+        var titleSpan = document.createElement('span');
+        titleSpan.textContent = sliderSpec.definition.title;
+        var valueSpan = document.createElement('span');
+        valueSpan.className = sliderSpec.valueClass;
+        label.appendChild(titleSpan);
+        label.appendChild(valueSpan);
+
+        var sliderWrap = document.createElement('div');
+        sliderWrap.className = 'webos-hdr-ui-dim-slider-wrap';
+        var slider = document.createElement('input');
+        slider.setAttribute('type', 'range');
+        slider.type = 'range';
+        slider.className = sliderSpec.sliderClass;
+        slider.setAttribute('min', sliderSpec.minPercent.toString());
+        slider.setAttribute('max', sliderSpec.maxPercent.toString());
+        slider.setAttribute('step', '1');
+        sliderWrap.appendChild(slider);
+
+        var description = document.createElement('div');
+        description.className = 'fieldDescription checkboxFieldDescription';
+        description.textContent = sliderSpec.definition.description;
+
+        container.appendChild(label);
+        container.appendChild(sliderWrap);
+        container.appendChild(description);
         return container;
     }
 
@@ -274,14 +327,13 @@
         if (!showLegacyPgsFeatures) {
             removeLegacyPgsGroup();
         }
-        var checkboxGroups = {
-            audio: ensureSettingsGroup(settingsRoot, 'webos-settings-group-audio', 'webOS audio'),
-            ass: ensureSettingsGroup(settingsRoot, 'webos-settings-group-ass', 'webOS ASS subtitles'),
-            pgs: showLegacyPgsFeatures
-                ? ensureSettingsGroup(settingsRoot, 'webos-settings-group-pgs', 'webOS PGS subtitles')
-                : null,
-            diagnostics: ensureSettingsGroup(settingsRoot, 'webos-settings-group-diagnostics', 'webOS diagnostics')
-        };
+        var checkboxGroups = {};
+        for (var g = 0; g < CHECKBOX_GROUP_SPECS.length; g++) {
+            var groupSpec = CHECKBOX_GROUP_SPECS[g];
+            if (isCheckboxGroupActive(groupSpec.key, showLegacyPgsFeatures)) {
+                checkboxGroups[groupSpec.key] = ensureSettingsGroup(settingsRoot, groupSpec.className, groupSpec.title);
+            }
+        }
 
         for (var s = 0; s < deps.hdrSliders.length; s++) {
             var sliderSpec = deps.hdrSliders[s];
@@ -353,10 +405,7 @@
         var legacyPgsVisible = deps.shouldShowLegacyPgsFeatures();
         var checkboxesReady = true;
         deps.forEachBooleanFeature(function (definition, accessor) {
-            if (!accessor.checkboxClass) {
-                return;
-            }
-            if (!legacyPgsVisible && definition.group === 'pgs') {
+            if (!accessor.checkboxClass || !isCheckboxGroupActive(definition.group, legacyPgsVisible)) {
                 return;
             }
             if (!document.querySelector('.' + accessor.checkboxClass)) {

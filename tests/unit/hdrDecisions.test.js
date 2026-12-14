@@ -533,4 +533,31 @@ assert.strictEqual(hdr.isPlaybackVideoCopiedOrDirect('unknown'), false);
         'transcode',
         'codec-specific hevc-rotation=0|180 must block 90-degree HEVC even when generic Rotation=90'
     );
+
+    // Equivalent rotation angles (360 === 0, -90 === 270) normalize cleanly.
+    const fullTurnSource = {
+        PlayMethod: 'Transcode',
+        TranscodingUrl: '/videos/1/master.m3u8?VideoCodec=hevc&hevc-rotation=180',
+        MediaStreams: [
+            { Type: 'Video', Codec: 'hevc', Rotation: 360 }
+        ]
+    };
+    assert.strictEqual(
+        hdr.getPlaybackVideoDeliveryFromMediaSource(fullTurnSource),
+        'copy',
+        'rotation 360 normalizes to 0 and must not block stream copy'
+    );
+
+    const negativeAngleSource = {
+        PlayMethod: 'Transcode',
+        TranscodingUrl: '/videos/1/master.m3u8?VideoCodec=hevc&hevc-rotation=270',
+        MediaStreams: [
+            { Type: 'Video', Codec: 'hevc', Rotation: -90 }
+        ]
+    };
+    assert.strictEqual(
+        hdr.getPlaybackVideoDeliveryFromMediaSource(negativeAngleSource),
+        'copy',
+        'rotation -90 normalizes to 270 and must match hevc-rotation=270'
+    );
 }

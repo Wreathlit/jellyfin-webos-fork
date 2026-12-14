@@ -790,6 +790,15 @@
         return true;
     }
 
+    function normalizeRotationAngle(value) {
+        var parsed = parseFinitePlaybackNumber(value);
+        if (parsed === null) {
+            return null;
+        }
+        var normalized = ((parsed % 360) + 360) % 360;
+        return normalized === 0 ? 0 : normalized;
+    }
+
     // Mirrors Jellyfin 12's EncodingHelper.CanStreamCopyVideo() rotation gate:
     // a non-zero source rotation not listed in <codec>-rotation / Rotation
     // forces a video encode rather than stream copy.
@@ -802,12 +811,18 @@
             return false;
         }
 
-        var sourceRotation = parseFinitePlaybackNumber(getFirstObjectField(videoStream, ['Rotation', 'rotation']));
+        var sourceRotation = normalizeRotationAngle(getFirstObjectField(videoStream, ['Rotation', 'rotation']));
         if (sourceRotation === null || sourceRotation === 0) {
             return false;
         }
 
-        return requestedRotations.indexOf(sourceRotation.toString()) === -1;
+        for (var i = 0; i < requestedRotations.length; i++) {
+            var requestedAngle = normalizeRotationAngle(requestedRotations[i]);
+            if (requestedAngle !== null && requestedAngle === sourceRotation) {
+                return false;
+            }
+        }
+        return true;
     }
 
     // streamFields are JSON property names and stay case-sensitive; requestFields
