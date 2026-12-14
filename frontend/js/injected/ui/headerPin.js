@@ -4,6 +4,7 @@
 
     var Runtime = window.__JellyfinWebOSPatchRuntime = window.__JellyfinWebOSPatchRuntime || {};
     var createManagedObserver = Runtime.createManagedObserver;
+    var isNodeConnected = Runtime.isNodeConnected;
 
     var HEADER_PIN_INTERVAL = 12000; // fallback heartbeat only; scroll/resize/hashchange drive normal updates
     var MIN_HEADER_HEIGHT = 72;
@@ -26,7 +27,7 @@
     var isPlayingCallback = function () { return false; };
 
     function getHeaderElement() {
-        if (cachedHeaderElement && cachedHeaderElement.isConnected) {
+        if (isNodeConnected(cachedHeaderElement)) {
             return cachedHeaderElement;
         }
 

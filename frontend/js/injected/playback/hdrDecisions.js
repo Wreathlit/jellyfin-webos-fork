@@ -633,12 +633,12 @@
             || normalizedValue === 'off';
     }
 
-    function parseNormalizedCommaSeparatedList(value) {
+    function parseNormalizedDelimitedList(value, delimiter) {
         if (!value || typeof value !== 'string') {
             return [];
         }
 
-        var parts = value.split(',');
+        var parts = value.split(delimiter || ',');
         var result = [];
         for (var i = 0; i < parts.length; i++) {
             var normalizedPart = parts[i].replace(/^\s+|\s+$/g, '').toLowerCase();
@@ -735,7 +735,7 @@
     }
 
     function isVideoProfileBlockedByRequest(videoStream, sourceVideoCodec, url) {
-        var requestedProfiles = parseNormalizedCommaSeparatedList(
+        var requestedProfiles = parseNormalizedDelimitedList(
             getCodecOptionQueryValue(url, sourceVideoCodec, 'profile')
         );
         if (!requestedProfiles.length) {
@@ -755,7 +755,7 @@
     }
 
     function isVideoRangeBlockedByRequest(videoStream, sourceVideoCodec, url) {
-        var requestedRanges = parseNormalizedCommaSeparatedList(
+        var requestedRanges = parseNormalizedDelimitedList(
             getCodecOptionQueryValue(url, sourceVideoCodec, 'rangetype')
         );
         if (!requestedRanges.length) {
@@ -790,29 +790,13 @@
         return true;
     }
 
-    function parseNormalizedDelimitedList(value) {
-        if (!value || typeof value !== 'string') {
-            return [];
-        }
-
-        var parts = value.split(/[,|]/);
-        var result = [];
-        for (var i = 0; i < parts.length; i++) {
-            var normalizedPart = parts[i].replace(/^\s+|\s+$/g, '').toLowerCase();
-            if (normalizedPart) {
-                result.push(normalizedPart);
-            }
-        }
-        return result;
-    }
-
     // Mirrors Jellyfin 12's EncodingHelper.CanStreamCopyVideo() rotation gate:
-    // a non-zero source rotation not listed in Rotation / <codec>-rotation
+    // a non-zero source rotation not listed in <codec>-rotation / Rotation
     // forces a video encode rather than stream copy.
     function isVideoRotationBlockedByRequest(videoStream, sourceVideoCodec, url) {
         var requestedRotations = parseNormalizedDelimitedList(
-            getQueryParameterValue(url, 'Rotation')
-                || getCodecOptionQueryValue(url, sourceVideoCodec, 'rotation')
+            getCodecOptionQueryValue(url, sourceVideoCodec, 'rotation'),
+            /[,|]/
         );
         if (!requestedRotations.length) {
             return false;
@@ -969,7 +953,7 @@
             return false;
         }
 
-        var targetVideoCodecs = parseNormalizedCommaSeparatedList(getQueryParameterValue(url, 'VideoCodec'));
+        var targetVideoCodecs = parseNormalizedDelimitedList(getQueryParameterValue(url, 'VideoCodec'));
         for (var i = 0; i < targetVideoCodecs.length; i++) {
             if (targetVideoCodecs[i] === sourceVideoCodec) {
                 return true;

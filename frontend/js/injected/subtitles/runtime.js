@@ -497,6 +497,7 @@
 
         var normalizedSrc = src.toLowerCase();
         return normalizedSrc.indexOf('libass') !== -1
+            || normalizedSrc.indexOf('jassub') !== -1
             || normalizedSrc.indexOf('libbitsub') !== -1
             || /(^|[\/._-])ass([\/._-]|$)/.test(normalizedSrc)
             || normalizedSrc.indexOf('htmlvideoplayer') !== -1
@@ -554,9 +555,11 @@
             return false;
         }
 
-        // Combined bundles (e.g. htmlVideoPlayer or an ASS-carrying chunk)
-        // must still be inspected so the ASS renderAhead patch can run.
+        // Combined bundles (e.g. htmlVideoPlayer, ASS/jassub, or legacy libpgs
+        // chunks) must still be inspected so their patches can run.
         return normalizedSrc.indexOf('libass') === -1
+            && normalizedSrc.indexOf('jassub') === -1
+            && normalizedSrc.indexOf('libpgs') === -1
             && !/(^|[\/._-])ass([\/._-]|$)/.test(normalizedSrc)
             && normalizedSrc.indexOf('htmlvideoplayer') === -1
             && normalizedSrc.indexOf('html-video-player') === -1
@@ -570,7 +573,7 @@
             return false;
         }
 
-        if (pgsRendererBackend === 'libbitsub'
+        if (pgsRendererBackend === scriptPatches.PGS_BACKEND_LIBBITSUB
             && pgsRendererBackendSource === 'text'
             && isStandaloneLibbitsubScriptUrl(src)) {
             // htmlVideoPlayer already confirmed libbitsub from bundle content
@@ -1104,7 +1107,6 @@
             pgsScriptMainThreadPatchCount: pgsScriptMainThreadPatchCount,
             pgsScriptObjectPatchCount: pgsScriptObjectPatchCount,
             pgsScriptModePatchCount: pgsScriptModePatchCount,
-            pgsScriptLastPatchInfo: pgsScriptLastPatchInfo,
             pgsTimeSampleDisplayCount: pgsTimeSampleDisplayCount,
             pgsTimeBackwardCount: pgsTimeBackwardCount,
             pgsTimeMaxBackwardMs: pgsTimeMaxBackwardMs,

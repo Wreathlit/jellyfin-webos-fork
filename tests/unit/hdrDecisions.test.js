@@ -505,4 +505,32 @@ assert.strictEqual(hdr.isPlaybackVideoCopiedOrDirect('unknown'), false);
         'copy',
         'rotation 0 is never blocked by requested rotation constraints'
     );
+
+    // Codec-specific <codec>-rotation must override generic Rotation, matching
+    // Jellyfin server option precedence.
+    const codecAllowsOverGeneric = {
+        PlayMethod: 'Transcode',
+        TranscodingUrl: '/videos/1/master.m3u8?VideoCodec=hevc&Rotation=0&hevc-rotation=90',
+        MediaStreams: [
+            { Type: 'Video', Codec: 'hevc', Rotation: 90 }
+        ]
+    };
+    assert.strictEqual(
+        hdr.getPlaybackVideoDeliveryFromMediaSource(codecAllowsOverGeneric),
+        'copy',
+        'codec-specific hevc-rotation=90 must take precedence over generic Rotation=0'
+    );
+
+    const codecBlocksOverGeneric = {
+        PlayMethod: 'Transcode',
+        TranscodingUrl: '/videos/1/master.m3u8?VideoCodec=hevc&Rotation=90&hevc-rotation=0|180',
+        MediaStreams: [
+            { Type: 'Video', Codec: 'hevc', Rotation: 90 }
+        ]
+    };
+    assert.strictEqual(
+        hdr.getPlaybackVideoDeliveryFromMediaSource(codecBlocksOverGeneric),
+        'transcode',
+        'codec-specific hevc-rotation=0|180 must block 90-degree HEVC even when generic Rotation=90'
+    );
 }

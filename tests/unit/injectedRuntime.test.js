@@ -1201,49 +1201,96 @@ test('confirmed libbitsub skips redundant XHR inspection of standalone libbitsub
         runtime.document.head.children.indexOf(libbitsubScript) !== -1,
         'standalone libbitsub script node must be inserted directly into the DOM'
     );
+
+    // Combined chunks carrying ASS/jassub alongside libbitsub must still be inspected.
+    const combinedLibass = runtime.createElement('script');
+    combinedLibass.src = 'https://server.example/web/vendor.libbitsub-libass.111.chunk.js';
+    runtime.document.head.appendChild(combinedLibass);
+
+    const combinedJassub = runtime.createElement('script');
+    combinedJassub.src = 'https://server.example/web/vendor.libbitsub-jassub.222.chunk.js';
+    runtime.document.head.appendChild(combinedJassub);
+
+    assert.ok(
+        runtime.state.xhrRequests.some((req) => String(req.url).indexOf('libbitsub-libass') !== -1),
+        'combined libbitsub+libass chunk must still be inspected'
+    );
+    assert.ok(
+        runtime.state.xhrRequests.some((req) => String(req.url).indexOf('libbitsub-jassub') !== -1),
+        'combined libbitsub+jassub chunk must still be inspected'
+    );
+
+    // A URL-hint-only libbitsub classification (before text confirmation) must NOT skip inspection.
+    const runtimeUrlOnly = loadInjectedRuntime();
+    const firstLibbitsub = runtimeUrlOnly.createElement('script');
+    firstLibbitsub.src = 'https://server.example/web/node_modules.libbitsub.first.chunk.js';
+    runtimeUrlOnly.document.head.appendChild(firstLibbitsub);
+    assert.ok(
+        runtimeUrlOnly.state.xhrRequests.some((req) => String(req.url).indexOf('libbitsub.first') !== -1),
+        'first libbitsub chunk must be inspected when backend is not yet confirmed from text'
+    );
 });
 
 // Jellyfin 12's libbitsub creates a classless <canvas> inside .videoPlayerContainer.
-// Ensure webOS.css applies both brightness and the shared subtitle opacity to it.
-test('webOS.css applies HDR subtitle opacity to libbitsub classless canvas', () => {
+// Ensure webOS.css applies both brightness and the shared subtitle opacity to it
+// with lower specificity than the ASS/libass rules below so ASS rules always win.
+test('webOS.css applies HDR subtitle opacity to libbitsub classless canvas without outranking ASS', () => {
     const fs = require('fs');
     const path = require('path');
     const css = fs.readFileSync(path.join(__dirname, '..', '..', 'frontend', 'css', 'webOS.css'), 'utf8');
-    const match = /body\.webos-hdr-ui-dim\s+\.videoPlayerContainer\s+canvas:not\([^{]+\{([^}]+)\}/.exec(css);
-    assert.ok(match, 'expected a fallback rule targeting classless canvases in .videoPlayerContainer');
+    const canvasRuleMatch = /body\.webos-hdr-ui-dim\s+\.videoPlayerContainer\s+canvas[,\s][^{]*\{([^}]+)\}/.exec(css);
+    assert.ok(canvasRuleMatch, 'expected a general .videoPlayerContainer canvas rule');
     assert.ok(
-        match[1].indexOf('var(--webos-hdr-pgs-brightness') !== -1,
-        'classless subtitle canvas rule must apply brightness'
+        canvasRuleMatch[1].indexOf('var(--webos-hdr-pgs-brightness') !== -1,
+        'general subtitle canvas rule must apply brightness'
     );
     assert.ok(
-        match[1].indexOf('var(--webos-hdr-subtitle-opacity') !== -1,
-        'classless subtitle canvas rule must apply --webos-hdr-subtitle-opacity'
+        canvasRuleMatch[1].indexOf('var(--webos-hdr-subtitle-opacity') !== -1,
+        'general subtitle canvas rule must apply --webos-hdr-subtitle-opacity'
+    );
+
+    const assRuleIndex = css.indexOf('.videoPlayerContainer .libassjs-canvas-parent canvas');
+    assert.ok(assRuleIndex > canvasRuleMatch.index, 'ASS canvas rule must come after the general bitmap canvas rule');
+    assert.strictEqual(
+        css.indexOf('canvas:not('),
+        -1,
+        'high-specificity canvas:not(...) rule must not exist and outrank ASS rules'
     );
 });
 
 
 // Jellyfin 12.0-12.4 dropped `19: 'Pause'` from KeyNames; on webOS 6 the
-// remote Pause button arrives as keyCode 19 with an empty code string.
-test('Pause key compatibility fills missing event.code on webOS 6 keyCode 19 events', () => {
+// remote Pause button arrives as keyCode 19 with an empty/Unidentified code.
+test('Pause key compatibility fills missing or Unidentified event.code/key on webOS 6 keyCode 19 events', () => {
     const runtime = loadInjectedRuntime();
     let observedCode = null;
+    let observedKey = null;
     runtime.window.addEventListener('keydown', function (event) {
         observedCode = event.code;
+        observedKey = event.key;
     });
 
-    const pauseEvent = { type: 'keydown', keyCode: 19, code: '', target: runtime.document.body };
+    const pauseEvent = { type: 'keydown', keyCode: 19, code: '', key: '', target: runtime.document.body };
     runtime.window.dispatchEvent(pauseEvent);
     assert.strictEqual(observedCode, 'Pause', 'bare keyCode 19 must expose code="Pause" to bubble listeners');
+    assert.strictEqual(observedKey, 'Pause', 'bare keyCode 19 with empty key must expose key="Pause"');
 
-    // Existing code (e.g. webOS 5/22+) and editable targets stay untouched.
-    const existingCodeEvent = { type: 'keydown', keyCode: 19, code: 'MediaPlayPause', target: runtime.document.body };
+    const unidentifiedEvent = { type: 'keydown', keyCode: 19, code: 'Unidentified', key: 'Unidentified', target: runtime.document.body };
+    runtime.window.dispatchEvent(unidentifiedEvent);
+    assert.strictEqual(observedCode, 'Pause', 'Unidentified code on keyCode 19 must normalize to "Pause"');
+    assert.strictEqual(observedKey, 'Pause', 'Unidentified key on keyCode 19 must normalize to "Pause"');
+
+    // Existing code/key (e.g. webOS 5/22+) and editable targets stay untouched.
+    const existingCodeEvent = { type: 'keydown', keyCode: 19, code: 'MediaPlayPause', key: 'MediaPlayPause', target: runtime.document.body };
     runtime.window.dispatchEvent(existingCodeEvent);
     assert.strictEqual(observedCode, 'MediaPlayPause', 'non-empty event.code must not be overwritten');
+    assert.strictEqual(observedKey, 'MediaPlayPause', 'non-empty event.key must not be overwritten');
 
     const input = runtime.createElement('input', { attributes: { type: 'text' } });
-    const editableEvent = { type: 'keydown', keyCode: 19, code: '', target: input };
+    const editableEvent = { type: 'keydown', keyCode: 19, code: '', key: '', target: input };
     runtime.window.dispatchEvent(editableEvent);
     assert.strictEqual(observedCode, '', 'editable inputs must not be rewritten');
+    assert.strictEqual(observedKey, '', 'editable input event.key must not be rewritten');
 });
 
 // Jellyfin 12 renders VobSub subtitles client-side via libbitsub; diagnostics

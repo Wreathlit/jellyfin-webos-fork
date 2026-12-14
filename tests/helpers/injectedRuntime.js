@@ -222,7 +222,7 @@ function matchesSimpleSelector(element, selector) {
     }
 
     // Tag plus optional id/class/attribute qualifiers, e.g. 'button.selected'.
-    const parts = selector.split(/(?=[#.[]])/);
+    const parts = selector.split(/(?=[#.\[])/);
     const tag = parts.shift();
     if (tag && element.tagName !== tag.toLowerCase()) {
         return false;
@@ -325,6 +325,14 @@ function createDom(clock) {
         get() {
             return this.childNodes.filter(function (node) {
                 return node.nodeType === 1;
+            });
+        }
+    });
+
+    Object.defineProperty(Element.prototype, 'options', {
+        get() {
+            return this.children.filter(function (node) {
+                return node.tagName === 'option';
             });
         }
     });
@@ -485,14 +493,21 @@ function createDom(clock) {
         return copy;
     };
 
-    Element.prototype.addEventListener = function (type, listener, capture) {
-        const bucket = capture ? this.listeners.capture : this.listeners.bubble;
+    function isCaptureOption(options) {
+        if (options && typeof options === 'object') {
+            return !!options.capture;
+        }
+        return !!options;
+    }
+
+    Element.prototype.addEventListener = function (type, listener, options) {
+        const bucket = isCaptureOption(options) ? this.listeners.capture : this.listeners.bubble;
         bucket[type] = bucket[type] || [];
         bucket[type].push(listener);
     };
 
-    Element.prototype.removeEventListener = function (type, listener, capture) {
-        const bucket = capture ? this.listeners.capture : this.listeners.bubble;
+    Element.prototype.removeEventListener = function (type, listener, options) {
+        const bucket = isCaptureOption(options) ? this.listeners.capture : this.listeners.bubble;
         if (!bucket[type]) {
             return;
         }
@@ -514,8 +529,13 @@ function createDom(clock) {
 
         event.target = event.target || this;
         let stopped = false;
+        let stoppedImmediate = false;
         event.stopPropagation = function () {
             stopped = true;
+        };
+        event.stopImmediatePropagation = function () {
+            stopped = true;
+            stoppedImmediate = true;
         };
         event.preventDefault = event.preventDefault || function () {
             event.defaultPrevented = true;
@@ -526,6 +546,9 @@ function createDom(clock) {
             for (const listener of listeners) {
                 event.currentTarget = chain[i];
                 listener.call(chain[i], event);
+                if (stoppedImmediate) {
+                    break;
+                }
             }
         }
 
@@ -534,6 +557,9 @@ function createDom(clock) {
             for (const listener of listeners) {
                 event.currentTarget = chain[i];
                 listener.call(chain[i], event);
+                if (stoppedImmediate) {
+                    break;
+                }
             }
         }
 
@@ -874,12 +900,14 @@ function loadInjectedRuntime(options) {
         // Chromium 68 has the URL constructor, and fetch() accepts one as its
         // input, so the bundle has to keep recognising that shape.
         URL: URL,
-        addEventListener(type, listener, capture) {
+        addEventListener(type, listener, options) {
+            const capture = options && typeof options === 'object' ? !!options.capture : !!options;
             const bucket = capture ? windowListeners.capture : windowListeners.bubble;
             bucket[type] = bucket[type] || [];
             bucket[type].push(listener);
         },
-        removeEventListener(type, listener, capture) {
+        removeEventListener(type, listener, options) {
+            const capture = options && typeof options === 'object' ? !!options.capture : !!options;
             const bucket = capture ? windowListeners.capture : windowListeners.bubble;
             if (!bucket[type]) {
                 return;
@@ -889,13 +917,42 @@ function loadInjectedRuntime(options) {
             });
         },
         dispatchEvent(event) {
+            let stopped = false;
+            let stoppedImmediate = false;
+            const originalStopPropagation = event.stopPropagation;
+            const originalStopImmediatePropagation = event.stopImmediatePropagation;
+            event.stopPropagation = function () {
+                stopped = true;
+                if (typeof originalStopPropagation === 'function') {
+                    originalStopPropagation.call(event);
+                }
+            };
+            event.stopImmediatePropagation = function () {
+                stopped = true;
+                stoppedImmediate = true;
+                if (typeof originalStopImmediatePropagation === 'function') {
+                    originalStopImmediatePropagation.call(event);
+                }
+            };
+            event.preventDefault = event.preventDefault || function () {
+                event.defaultPrevented = true;
+            };
+
             const captureList = (windowListeners.capture[event.type] || []).slice();
             for (const listener of captureList) {
                 listener.call(window, event);
+                if (stoppedImmediate) {
+                    break;
+                }
             }
-            const bubbleList = (windowListeners.bubble[event.type] || []).slice();
-            for (const listener of bubbleList) {
-                listener.call(window, event);
+            if (!stopped) {
+                const bubbleList = (windowListeners.bubble[event.type] || []).slice();
+                for (const listener of bubbleList) {
+                    listener.call(window, event);
+                    if (stoppedImmediate) {
+                        break;
+                    }
+                }
             }
             return !event.defaultPrevented;
         },

@@ -824,28 +824,29 @@ Approach:
 
 - **Bitmap subtitle opacity (`libbitsub`)**: `libbitsub` appends a classless
   `<canvas>` directly into `.videoPlayerContainer`. `frontend/css/webOS.css`
-  explicitly matches `[class*="bitsub"]` canvases and splits the last-resort
-  fallback so classless non-`libass` `<canvas>` elements inside
-  `.videoPlayerContainer` receive both `--webos-hdr-pgs-brightness` and
-  `--webos-hdr-subtitle-opacity`, while plain `<img>` fallbacks keep brightness
-  only.
+  targets `.videoPlayerContainer canvas` with a low-specificity `(0, 2, 2)` rule
+  setting both `--webos-hdr-pgs-brightness` and `--webos-hdr-subtitle-opacity`,
+  placed before the higher-specificity `(0, 3, 2)` `libass`/`jassub` ASS rules
+  so ASS canvases always keep their own brightness variable while plain `<img>`
+  fallbacks stay brightness-only.
 - **`/Sessions` probe credential normalization**: `buildPlaybackSessionsUrl()`
   normalizes preserved query credentials to `ApiKey=` instead of legacy
   `api_key=`, which works on both Jellyfin 10.x and 12.x.
 - **Standalone `libbitsub` chunk bypass**: once `libbitsub` is confirmed from
   fetched bundle content (e.g. `htmlVideoPlayer`), `subtitles/runtime.js` lets
   standalone `libbitsub` vendor chunks load directly without an extra XHR pass,
-  while still inspecting combined/ASS chunks.
+  while still inspecting combined/ASS (`libass`/`jassub`) chunks.
 - **Video rotation stream-copy check**: `playback/hdrDecisions.js` mirrors
   Jellyfin 12.4 `EncodingHelper.CanStreamCopyVideo()` by blocking implicit
   video-copy inference when `videoStream.Rotation` is non-zero and not allowed
-  by `Rotation` / `<codec>-rotation` in the transcoding URL.
+  by `<codec>-rotation` / `Rotation` in the transcoding URL.
 - **VobSub diagnostics**: when no PGS stream is present, the diagnostics overlay
   reports `vobsub:<delivery>` for client-rendered `vobsub`/`dvdsub`/`dvd_subtitle`
   tracks.
 - **webOS 6 Pause key shim**: `initPauseKeyCompat()` in `webOS.js` fills
-  `event.code = 'Pause'` during capture when a remote Pause press arrives as
-  `keyCode === 19` with an empty `code` string outside editable elements.
+  `event.code = 'Pause'` (and missing/`'Unidentified'` `event.key`) during
+  capture when a remote Pause press arrives as `keyCode === 19` with an empty or
+  `'Unidentified'` `code` outside editable elements.
 
 Status: verified against Jellyfin `v12.4` server/web sources and covered by unit
 tests; pending real-device soak on a live Jellyfin 12 server.

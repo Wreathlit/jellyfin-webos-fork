@@ -397,24 +397,38 @@
 
         // Jellyfin Web 12.0-12.4 removed `19: 'Pause'` from KeyNames and relies
         // on event.code instead. On webOS 6 (Chromium 79), the remote Pause
-        // button arrives with keyCode 19 and an empty code string, leaving
-        // Pause inert. Filling event.code in the capture phase keeps the same
-        // event (no synthetic duplicate) and is a no-op where code is already set.
+        // button arrives with keyCode 19 and an empty/Unidentified code string,
+        // leaving Pause inert. Filling event.code (and missing/Unidentified
+        // event.key) in the capture phase keeps the same event (no synthetic
+        // duplicate) and is a no-op where values are already populated.
         window.addEventListener('keydown', function (event) {
-            if (!event || event.defaultPrevented || event.keyCode !== 19 || event.code) {
+            if (!event || event.defaultPrevented || event.keyCode !== 19) {
                 return;
             }
             if (webOSPointerFirstClick.isEditableElement(event.target)) {
                 return;
             }
-            try {
-                Object.defineProperty(event, 'code', {
-                    configurable: true,
-                    enumerable: true,
-                    value: 'Pause'
-                });
-            } catch (error) {
-                // Ignore non-configurable event instances.
+            if (!event.code || event.code === 'Unidentified') {
+                try {
+                    Object.defineProperty(event, 'code', {
+                        configurable: true,
+                        enumerable: true,
+                        value: 'Pause'
+                    });
+                } catch (error) {
+                    // Ignore non-configurable event instances.
+                }
+            }
+            if (!event.key || event.key === 'Unidentified') {
+                try {
+                    Object.defineProperty(event, 'key', {
+                        configurable: true,
+                        enumerable: true,
+                        value: 'Pause'
+                    });
+                } catch (error) {
+                    // Ignore non-configurable event instances.
+                }
             }
         }, true);
     }

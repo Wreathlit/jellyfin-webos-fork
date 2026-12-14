@@ -459,6 +459,12 @@
         },
         onEnabled: function () {
             patchExistingQualityActionSheets();
+        },
+        onDisabled: function () {
+            if (qualityMenuPatchTimer) {
+                clearTimeout(qualityMenuPatchTimer);
+                qualityMenuPatchTimer = null;
+            }
         }
     });
 

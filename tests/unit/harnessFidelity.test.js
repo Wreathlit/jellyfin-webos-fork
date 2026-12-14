@@ -11,9 +11,8 @@ const root = path.resolve(__dirname, '..', '..');
 // just quietly make every other test exercise a different runtime.
 
 // BUNDLE_FILES is a hand-copy of the injection manifest in frontend/js/index.js.
-// If a module is added there and not here, the harness loads an incomplete
-// bundle; webOS.js degrades gracefully when a module is missing, so nothing
-// warns and every "end-to-end" test silently covers the wrong thing.
+// Keep them aligned in exact load order so the harness exercises the same
+// injected modules the shipping app bundles.
 {
     const indexSource = fs.readFileSync(path.join(root, 'frontend', 'js', 'index.js'), 'utf8');
     const manifest = extractArray(indexSource, 'injectedScriptUrls')
@@ -142,24 +141,127 @@ const root = path.resolve(__dirname, '..', '..');
     const definitions = registry.getBooleanDefinitions();
     const doc = runtime.window.document;
 
+    // Confirm compound selectors (tag#id.class[attr]) and event listener options
+    // work faithfully in the fake DOM.
+    const probeLink = doc.createElement('a');
+    probeLink.setAttribute('href', '#details');
+    const probeButton = doc.createElement('button');
+    probeButton.className = 'selected';
+    const probeInput = doc.createElement('input');
+    probeInput.setAttribute('id', 'probeFlag');
+    probeInput.setAttribute('type', 'checkbox');
+    probeInput.className = 'probe-flag';
+    doc.body.appendChild(probeLink);
+    doc.body.appendChild(probeButton);
+    doc.body.appendChild(probeInput);
+
+    assert.strictEqual(doc.querySelector('a[href]'), probeLink, 'compound tag[attr] selector must match');
+    assert.strictEqual(doc.querySelector('button.selected'), probeButton, 'compound tag.class selector must match');
+    assert.strictEqual(
+        doc.querySelector('input#probeFlag.probe-flag[type="checkbox"]'),
+        probeInput,
+        'compound tag#id.class[attr="value"] selector must match'
+    );
+
+    const listenerOrder = [];
+    runtime.window.addEventListener('custom-probe', function () {
+        listenerOrder.push('passive-bubble');
+    }, { passive: true });
+    runtime.window.addEventListener('custom-probe', function (event) {
+        listenerOrder.push('capture-stop');
+        event.stopImmediatePropagation();
+    }, true);
+    runtime.window.addEventListener('custom-probe', function () {
+        listenerOrder.push('capture-after-stop');
+    }, true);
+    runtime.window.dispatchEvent({ type: 'custom-probe' });
+    assert.deepStrictEqual(
+        listenerOrder,
+        ['capture-stop'],
+        '{ passive: true } must not register as capture, and stopImmediatePropagation must halt subsequent listeners'
+    );
+
     const settingsPage = doc.createElement('div');
     const anchor1 = doc.createElement('div');
     anchor1.className = 'checkboxContainer fldEnableDts';
     const anchor2 = doc.createElement('div');
     anchor2.className = 'checkboxContainer';
     const anchor3 = doc.createElement('div');
-    anchor3.className = 'selectContainer';
+    anchor3.className = 'selectContainer selectVideoInNetworkQuality';
+    const qualitySelect = doc.createElement('select');
+    const opt60 = doc.createElement('option');
+    opt60.value = '60000000';
+    opt60.textContent = '60 Mbps';
+    const opt40 = doc.createElement('option');
+    opt40.value = '40000000';
+    opt40.textContent = '40 Mbps';
+    qualitySelect.appendChild(opt60);
+    qualitySelect.appendChild(opt40);
+    qualitySelect.value = '60000000';
+    anchor3.appendChild(qualitySelect);
     settingsPage.appendChild(anchor1);
     settingsPage.appendChild(anchor2);
     settingsPage.appendChild(anchor3);
     doc.body.appendChild(settingsPage);
 
+    runtime.window.localStorage.setItem('maxbitrate-Video-true', '100000000');
     runtime.window.location.hash = '#/mypreferencesplayback';
     runtime.window.dispatchEvent({ type: 'hashchange' });
     runtime.clock.tick(500);
 
+    // Native video quality <select> must receive the extra high-bitrate options
+    // in descending order and restore the stored value.
+    assert.deepStrictEqual(
+        qualitySelect.options.map(function (opt) { return opt.value; }),
+        ['120000000', '100000000', '95000000', '80000000', '60000000', '40000000'],
+        'native video quality select must have extra bitrates inserted in descending order'
+    );
+    assert.strictEqual(
+        qualitySelect.value,
+        '100000000',
+        'native video quality select must restore stored localStorage value after patching'
+    );
+
     const rootSection = doc.querySelector('.webos-settings-section-root');
     assert.ok(rootSection, 'playback settings injection must mount .webos-settings-section-root');
+
+    // Verify both HDR sliders render, update CSS custom properties on input,
+    // and persist to localStorage on change/blur.
+    const dimSlider = rootSection.querySelector('.webosHdrUiDimSlider');
+    const dimValue = rootSection.querySelector('.webos-hdr-ui-dim-value');
+    const opacitySlider = rootSection.querySelector('.webosHdrSubtitleOpacitySlider');
+    const opacityValue = rootSection.querySelector('.webos-hdr-subtitle-opacity-value');
+    assert.ok(dimSlider && dimValue, 'HDR UI brightness slider and readout must be injected');
+    assert.ok(opacitySlider && opacityValue, 'HDR subtitle opacity slider and readout must be injected');
+
+    dimSlider.value = '45';
+    dimSlider.dispatchEvent({ type: 'input' });
+    assert.strictEqual(dimValue.textContent, '45%', 'brightness readout must update on input');
+    assert.strictEqual(
+        doc.documentElement.style.getPropertyValue('--webos-hdr-ui-brightness'),
+        '0.45',
+        'brightness CSS variable must update immediately on input'
+    );
+    dimSlider.dispatchEvent({ type: 'blur' });
+    assert.strictEqual(
+        runtime.window.localStorage.getItem('webos_hdr_ui_dim_brightness'),
+        '0.45',
+        'brightness slider blur must flush persistence to localStorage'
+    );
+
+    opacitySlider.value = '75';
+    opacitySlider.dispatchEvent({ type: 'change' });
+    assert.strictEqual(opacityValue.textContent, '75%', 'opacity readout must update on change');
+    assert.strictEqual(
+        doc.documentElement.style.getPropertyValue('--webos-hdr-subtitle-opacity'),
+        '0.75',
+        'opacity CSS variable must update on change'
+    );
+    assert.strictEqual(
+        runtime.window.localStorage.getItem('webos_hdr_subtitle_opacity'),
+        '0.75',
+        'opacity slider change must persist immediately to localStorage'
+    );
 
     for (const definition of definitions) {
         const groupEl = rootSection.querySelector('.webos-settings-group-' + definition.group);
