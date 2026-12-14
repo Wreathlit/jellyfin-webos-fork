@@ -23,96 +23,17 @@
         console.warn.apply(console, arguments);
     }
 
-    var webOSPatchRuntime = window.__JellyfinWebOSPatchRuntime || null;
+    var webOSPatchRuntime = window.__JellyfinWebOSPatchRuntime;
     var parsePositiveInteger = webOSPatchRuntime.parsePositiveInteger;
     var toArray = webOSPatchRuntime.toArray;
-    var webOSFeatureRegistry = webOSPatchRuntime && webOSPatchRuntime.get
-        ? webOSPatchRuntime.get('core.features')
-        : null;
-    var webOSProfilePatches = webOSPatchRuntime && webOSPatchRuntime.get
-        ? webOSPatchRuntime.get('playback.profilePatches')
-        : null;
-    var webOSHdrDecisions = webOSPatchRuntime && webOSPatchRuntime.get
-        ? webOSPatchRuntime.get('playback.hdrDecisions')
-        : null;
-    var webOSPlaybackInfoPatches = webOSPatchRuntime && webOSPatchRuntime.get
-        ? webOSPatchRuntime.get('playback.playbackInfoPatches')
-        : null;
-    var webOSAssTimeSync = webOSPatchRuntime && webOSPatchRuntime.get
-        ? webOSPatchRuntime.get('subtitles.assTimeSync')
-        : null;
-    var webOSSubtitleScriptPatches = webOSPatchRuntime && webOSPatchRuntime.get
-        ? webOSPatchRuntime.get('subtitles.scriptPatches')
-        : null;
-    var hdrDecisionModuleWarned = false;
-    var playbackInfoPatchModuleWarned = false;
-    var assTimeSyncModuleWarned = false;
-    var subtitleScriptPatchModuleWarned = false;
-
-    function getRegisteredFeatureStorageKey(key, fallback) {
-        return webOSFeatureRegistry && webOSFeatureRegistry.getStorageKey
-            ? webOSFeatureRegistry.getStorageKey(key, fallback)
-            : fallback;
-    }
-
-    function getRegisteredFeatureDefault(key, fallback) {
-        return webOSFeatureRegistry && webOSFeatureRegistry.getDefaultValue
-            ? webOSFeatureRegistry.getDefaultValue(key, fallback)
-            : !!fallback;
-    }
-
-    function getRegisteredInitialFeatureValue(key, fallback) {
-        return webOSFeatureRegistry && webOSFeatureRegistry.getInitialBooleanValue
-            ? webOSFeatureRegistry.getInitialBooleanValue(key, featureOverrides, fallback)
-            : featureOverrides && typeof featureOverrides[key] === 'boolean' ? featureOverrides[key] : !!fallback;
-    }
-
-    function getRegisteredBooleanFeatureDefinition(key) {
-        return webOSFeatureRegistry && webOSFeatureRegistry.getBooleanDefinition
-            ? webOSFeatureRegistry.getBooleanDefinition(key)
-            : null;
-    }
-
-    function getRegisteredNumberFeatureDefinition(key) {
-        return webOSFeatureRegistry && webOSFeatureRegistry.getNumberDefinition
-            ? webOSFeatureRegistry.getNumberDefinition(key)
-            : null;
-    }
-
-    function getRegisteredFeatureDefinition(key) {
-        return getRegisteredBooleanFeatureDefinition(key)
-            || getRegisteredNumberFeatureDefinition(key);
-    }
-
-    function getRegisteredNumberFeatureStorageKey(key, fallback) {
-        var definition = getRegisteredNumberFeatureDefinition(key);
-        return definition && definition.storageKey ? definition.storageKey : fallback;
-    }
-
-    function getRegisteredNumberFeatureDefault(key, fallback) {
-        var definition = getRegisteredNumberFeatureDefinition(key);
-        return definition && typeof definition.defaultValue === 'number' ? definition.defaultValue : fallback;
-    }
-
-    function getRegisteredNumberFeatureMin(key, fallback) {
-        var definition = getRegisteredNumberFeatureDefinition(key);
-        return definition && typeof definition.minValue === 'number' ? definition.minValue : fallback;
-    }
-
-    function getRegisteredNumberFeatureMax(key, fallback) {
-        var definition = getRegisteredNumberFeatureDefinition(key);
-        return definition && typeof definition.maxValue === 'number' ? definition.maxValue : fallback;
-    }
-
-    function getRegisteredFeatureTitle(key, fallback) {
-        var definition = getRegisteredFeatureDefinition(key);
-        return definition && definition.title ? definition.title : fallback;
-    }
-
-    function getRegisteredFeatureDescription(key, fallback) {
-        var definition = getRegisteredFeatureDefinition(key);
-        return definition && definition.description ? definition.description : fallback;
-    }
+    var webOSFeatureRegistry = webOSPatchRuntime.get('core.features');
+    var parseStoredNumber = webOSFeatureRegistry.parseStoredNumber;
+    var webOSMediaStreams = webOSPatchRuntime.get('core.mediaStreams');
+    var webOSProfilePatches = webOSPatchRuntime.get('playback.profilePatches');
+    var webOSHdrDecisions = webOSPatchRuntime.get('playback.hdrDecisions');
+    var webOSPlaybackInfoPatches = webOSPatchRuntime.get('playback.playbackInfoPatches');
+    var webOSAssTimeSync = webOSPatchRuntime.get('subtitles.assTimeSync');
+    var webOSSubtitleScriptPatches = webOSPatchRuntime.get('subtitles.scriptPatches');
 
     debugLog('WebOS adapter');
     var PlaybackState = {
@@ -178,9 +99,6 @@
     var SETTINGS_INJECTION_MAX_RETRIES = 20;
     var SETTINGS_INJECTION_MUTATION_DELAY = 200;
     var HDR_SETTINGS_PERSIST_DELAY = 500;
-    var PLAYBACK_DIAGNOSTICS_KEY = getRegisteredFeatureStorageKey('playbackDiagnosticsEnabled', 'webos_playback_diagnostics_overlay');
-    var DISABLE_ASS_RENDER_AHEAD_KEY = getRegisteredFeatureStorageKey('disableAssRenderAhead', 'webos_disable_ass_render_ahead');
-    var ASS_TIME_SYNC_FIX_KEY = getRegisteredFeatureStorageKey('assTimeSyncFixEnabled', 'webos_ass_time_sync_fix');
     var ASS_RENDER_AHEAD_LIMIT_MIB = 0;
     var ASS_TIME_SYNC_BACKWARD_TOLERANCE_SECONDS = 0.03;
     var ASS_TIME_SYNC_SEEK_BACK_SECONDS = 0.75;
@@ -197,22 +115,17 @@
     var SCRIPT_PATCH_SPECULATIVE_FETCH_TIMEOUT_MS = 750;
     var SCRIPT_PATCH_EARLY_INSPECT_WINDOW_MS = 30000;
     var SCRIPT_PATCH_EARLY_INSPECT_LIMIT = 4;
-    var PGS_FORCE_MAIN_THREAD_KEY = getRegisteredFeatureStorageKey('pgsForceMainThread', 'webos_pgs_force_main_thread');
-    var PGS_PATCH_OBJECT_REUSE_KEY = getRegisteredFeatureStorageKey('pgsPatchObjectReuse', 'webos_pgs_patch_object_reuse');
-    var LPCM_AUDIO_COPY_KEY = getRegisteredFeatureStorageKey('lpcmAudioCopyEnabled', 'webos_lpcm_audio_copy');
-    var DEFAULT_PGS_FORCE_MAIN_THREAD = getRegisteredFeatureDefault('pgsForceMainThread', true);
-    var DEFAULT_PGS_PATCH_OBJECT_REUSE = getRegisteredFeatureDefault('pgsPatchObjectReuse', true);
-    var HDR_UI_DIM_BRIGHTNESS_KEY = getRegisteredNumberFeatureStorageKey('hdrUiDimBrightness', 'webos_hdr_ui_dim_brightness');
-    var HDR_UI_DIM_DEFAULT_BRIGHTNESS = getRegisteredNumberFeatureDefault('hdrUiDimBrightness', 0.3);
-    var HDR_UI_DIM_MIN_BRIGHTNESS = getRegisteredNumberFeatureMin('hdrUiDimBrightness', 0.05);
-    var HDR_UI_DIM_MAX_BRIGHTNESS = getRegisteredNumberFeatureMax('hdrUiDimBrightness', 1);
+    var hdrUiDimDef = webOSFeatureRegistry.getNumberDefinition('hdrUiDimBrightness');
+    var HDR_UI_DIM_DEFAULT_BRIGHTNESS = hdrUiDimDef.defaultValue;
+    var HDR_UI_DIM_MIN_BRIGHTNESS = hdrUiDimDef.minValue;
+    var HDR_UI_DIM_MAX_BRIGHTNESS = hdrUiDimDef.maxValue;
     var HDR_UI_DIM_MIN_PERCENT = Math.round(HDR_UI_DIM_MIN_BRIGHTNESS * 100);
     var HDR_UI_DIM_MAX_PERCENT = Math.round(HDR_UI_DIM_MAX_BRIGHTNESS * 100);
     var HDR_UI_DIM_DEFAULT_PERCENT = Math.round(HDR_UI_DIM_DEFAULT_BRIGHTNESS * 100);
-    var HDR_SUBTITLE_OPACITY_KEY = getRegisteredNumberFeatureStorageKey('hdrSubtitleOpacity', 'webos_hdr_subtitle_opacity');
-    var HDR_SUBTITLE_DEFAULT_OPACITY = getRegisteredNumberFeatureDefault('hdrSubtitleOpacity', 0.62);
-    var HDR_SUBTITLE_MIN_OPACITY = getRegisteredNumberFeatureMin('hdrSubtitleOpacity', 0.25);
-    var HDR_SUBTITLE_MAX_OPACITY = getRegisteredNumberFeatureMax('hdrSubtitleOpacity', 1);
+    var hdrSubtitleOpacityDef = webOSFeatureRegistry.getNumberDefinition('hdrSubtitleOpacity');
+    var HDR_SUBTITLE_DEFAULT_OPACITY = hdrSubtitleOpacityDef.defaultValue;
+    var HDR_SUBTITLE_MIN_OPACITY = hdrSubtitleOpacityDef.minValue;
+    var HDR_SUBTITLE_MAX_OPACITY = hdrSubtitleOpacityDef.maxValue;
     var HDR_SUBTITLE_MIN_OPACITY_PERCENT = Math.round(HDR_SUBTITLE_MIN_OPACITY * 100);
     var HDR_SUBTITLE_MAX_OPACITY_PERCENT = Math.round(HDR_SUBTITLE_MAX_OPACITY * 100);
     var HDR_SUBTITLE_DEFAULT_OPACITY_PERCENT = Math.round(HDR_SUBTITLE_DEFAULT_OPACITY * 100);
@@ -241,12 +154,12 @@
         '.itemAction',
         '.emby-button'
     ].join(',');
-    var playbackDiagnosticsEnabled = getRegisteredInitialFeatureValue('playbackDiagnosticsEnabled', false);
-    var disableAssRenderAhead = getRegisteredInitialFeatureValue('disableAssRenderAhead', true);
-    var assTimeSyncFixEnabled = getRegisteredInitialFeatureValue('assTimeSyncFixEnabled', true);
-    var pgsForceMainThread = getRegisteredInitialFeatureValue('pgsForceMainThread', DEFAULT_PGS_FORCE_MAIN_THREAD);
-    var pgsPatchObjectReuse = getRegisteredInitialFeatureValue('pgsPatchObjectReuse', DEFAULT_PGS_PATCH_OBJECT_REUSE);
-    var lpcmAudioCopyEnabled = getRegisteredInitialFeatureValue('lpcmAudioCopyEnabled', false);
+    var playbackDiagnosticsEnabled = webOSFeatureRegistry.getInitialBooleanValue('playbackDiagnosticsEnabled', featureOverrides);
+    var disableAssRenderAhead = webOSFeatureRegistry.getInitialBooleanValue('disableAssRenderAhead', featureOverrides);
+    var assTimeSyncFixEnabled = webOSFeatureRegistry.getInitialBooleanValue('assTimeSyncFixEnabled', featureOverrides);
+    var pgsForceMainThread = webOSFeatureRegistry.getInitialBooleanValue('pgsForceMainThread', featureOverrides);
+    var pgsPatchObjectReuse = webOSFeatureRegistry.getInitialBooleanValue('pgsPatchObjectReuse', featureOverrides);
+    var lpcmAudioCopyEnabled = webOSFeatureRegistry.getInitialBooleanValue('lpcmAudioCopyEnabled', featureOverrides);
     var hdrUiDimBrightness = HDR_UI_DIM_DEFAULT_BRIGHTNESS;
     var hdrSubtitleOpacity = HDR_SUBTITLE_DEFAULT_OPACITY;
     var HDR_UI_DIM_CLASS = 'webos-hdr-ui-dim';
@@ -1226,70 +1139,6 @@
         }
     }
 
-    function parseStoredBoolean(value, fallback) {
-        if (value === null || value === undefined) {
-            return fallback;
-        }
-        if (value === true || value === 'true' || value === '1') {
-            return true;
-        }
-        if (value === false || value === 'false' || value === '0') {
-            return false;
-        }
-        return fallback;
-    }
-
-    function loadRegisteredBooleanFeature(key, storageKey, fallback) {
-        if (webOSFeatureRegistry && webOSFeatureRegistry.loadBooleanValue) {
-            return webOSFeatureRegistry.loadBooleanValue(key, localStorage, fallback);
-        }
-        return parseStoredBoolean(localStorage.getItem(storageKey), fallback);
-    }
-
-    function saveRegisteredBooleanFeature(key, storageKey, value) {
-        if (webOSFeatureRegistry && webOSFeatureRegistry.saveBooleanValue) {
-            webOSFeatureRegistry.saveBooleanValue(key, localStorage, value);
-            return;
-        }
-        localStorage.setItem(storageKey, value ? 'true' : 'false');
-    }
-
-    function loadRegisteredNumberFeature(key, storageKey, fallback, min, max) {
-        if (webOSFeatureRegistry && webOSFeatureRegistry.loadNumberValue) {
-            return webOSFeatureRegistry.loadNumberValue(key, localStorage, fallback);
-        }
-        return parseStoredNumber(localStorage.getItem(storageKey), fallback, min, max);
-    }
-
-    function saveRegisteredNumberFeature(key, storageKey, value, formattedValue) {
-        if (webOSFeatureRegistry && webOSFeatureRegistry.saveNumberValue) {
-            // The registry re-formats via formatStoredNumber (toFixed(2)); formattedValue is
-            // only consumed by the fallback below when the injected features module is absent.
-            webOSFeatureRegistry.saveNumberValue(key, localStorage, value);
-            return;
-        }
-        localStorage.setItem(storageKey, formattedValue !== undefined ? formattedValue : value.toString());
-    }
-
-    function parseStoredNumber(value, fallback, min, max) {
-        if (value === null || value === undefined || value === '') {
-            return fallback;
-        }
-
-        var parsed = parseFloat(value);
-        if (isNaN(parsed)) {
-            return fallback;
-        }
-
-        if (typeof min === 'number' && parsed < min) {
-            parsed = min;
-        }
-        if (typeof max === 'number' && parsed > max) {
-            parsed = max;
-        }
-        return parsed;
-    }
-
     function getPointerFirstClickViewportWidth() {
         return window.innerWidth || (document.documentElement && document.documentElement.clientWidth) || (document.body && document.body.clientWidth) || 0;
     }
@@ -1836,20 +1685,12 @@
                 hdrSubtitleOpacity = clampHdrSubtitleOpacity(hdrSubtitleOpacity);
                 return;
             }
-            hdrUiDimBrightness = clampHdrUiDimBrightness(loadRegisteredNumberFeature(
-                'hdrUiDimBrightness',
-                HDR_UI_DIM_BRIGHTNESS_KEY,
-                hdrUiDimBrightness,
-                HDR_UI_DIM_MIN_BRIGHTNESS,
-                HDR_UI_DIM_MAX_BRIGHTNESS
-            ));
-            hdrSubtitleOpacity = clampHdrSubtitleOpacity(loadRegisteredNumberFeature(
-                'hdrSubtitleOpacity',
-                HDR_SUBTITLE_OPACITY_KEY,
-                hdrSubtitleOpacity,
-                HDR_SUBTITLE_MIN_OPACITY,
-                HDR_SUBTITLE_MAX_OPACITY
-            ));
+            hdrUiDimBrightness = clampHdrUiDimBrightness(
+                webOSFeatureRegistry.loadNumberValue('hdrUiDimBrightness', localStorage, hdrUiDimBrightness)
+            );
+            hdrSubtitleOpacity = clampHdrSubtitleOpacity(
+                webOSFeatureRegistry.loadNumberValue('hdrSubtitleOpacity', localStorage, hdrSubtitleOpacity)
+            );
         } catch (error) {
             hdrUiDimBrightness = clampHdrUiDimBrightness(hdrUiDimBrightness);
             hdrSubtitleOpacity = clampHdrSubtitleOpacity(hdrSubtitleOpacity);
@@ -1862,18 +1703,8 @@
             if (!window.localStorage) {
                 return;
             }
-            saveRegisteredNumberFeature(
-                'hdrUiDimBrightness',
-                HDR_UI_DIM_BRIGHTNESS_KEY,
-                hdrUiDimBrightness,
-                formatHdrUiDimBrightness(hdrUiDimBrightness)
-            );
-            saveRegisteredNumberFeature(
-                'hdrSubtitleOpacity',
-                HDR_SUBTITLE_OPACITY_KEY,
-                hdrSubtitleOpacity,
-                formatHdrSubtitleOpacity(hdrSubtitleOpacity)
-            );
+            webOSFeatureRegistry.saveNumberValue('hdrUiDimBrightness', localStorage, hdrUiDimBrightness);
+            webOSFeatureRegistry.saveNumberValue('hdrSubtitleOpacity', localStorage, hdrSubtitleOpacity);
         } catch (error) {
             warnLog('Failed to save persisted HDR settings:', error);
         }
@@ -1944,55 +1775,54 @@
     // differently when it was the one forgotten.
     var BOOLEAN_FEATURE_ACCESSORS = {
         playbackDiagnosticsEnabled: {
-            storageKey: PLAYBACK_DIAGNOSTICS_KEY,
             get: function () { return playbackDiagnosticsEnabled; },
             set: function (value) { playbackDiagnosticsEnabled = value; },
             checkboxClass: 'chkWebOSPlaybackDiagnostics',
-            apply: setPlaybackDiagnosticsEnabled
+            syncFn: updatePlaybackDiagnosticsOverlay,
+            onNoChange: updatePlaybackDiagnosticsOverlay,
+            debugLabel: 'Playback diagnostics overlay'
         },
         disableAssRenderAhead: {
-            storageKey: DISABLE_ASS_RENDER_AHEAD_KEY,
             get: function () { return disableAssRenderAhead; },
             set: function (value) { disableAssRenderAhead = value; },
             checkboxClass: 'chkWebOSDisableAssRenderAhead',
-            apply: setDisableAssRenderAhead
+            syncFn: syncAssRendererOptions,
+            debugLabel: 'ASS/libass render-ahead limit'
         },
         assTimeSyncFixEnabled: {
-            storageKey: ASS_TIME_SYNC_FIX_KEY,
             get: function () { return assTimeSyncFixEnabled; },
             set: function (value) { assTimeSyncFixEnabled = value; },
             checkboxClass: 'chkWebOSAssTimeSyncFix',
-            apply: setAssTimeSyncFixEnabled
+            debugLabel: 'ASS/libass time rollback fix'
         },
         pgsForceMainThread: {
-            storageKey: PGS_FORCE_MAIN_THREAD_KEY,
             get: function () { return pgsForceMainThread; },
             set: function (value) { pgsForceMainThread = value; },
             checkboxClass: 'chkWebOSPgsForceMainThread',
-            apply: setPgsForceMainThread
+            syncFn: syncPgsRendererOptionsHelper,
+            onNoChange: syncPgsRendererOptionsHelper,
+            debugLabel: 'PGS force main-thread renderer'
         },
         pgsPatchObjectReuse: {
-            storageKey: PGS_PATCH_OBJECT_REUSE_KEY,
             get: function () { return pgsPatchObjectReuse; },
             set: function (value) { pgsPatchObjectReuse = value; },
             checkboxClass: 'chkWebOSPgsPatchObjectReuse',
-            apply: setPgsPatchObjectReuse
+            syncFn: syncPgsRendererOptionsHelper,
+            onNoChange: syncPgsRendererOptionsHelper,
+            debugLabel: 'PGS object reuse patch'
         },
         lpcmAudioCopyEnabled: {
-            storageKey: LPCM_AUDIO_COPY_KEY,
             get: function () { return lpcmAudioCopyEnabled; },
             set: function (value) { lpcmAudioCopyEnabled = value; },
             checkboxClass: 'chkWebOSLpcmAudioCopy',
-            apply: setLpcmAudioCopyEnabled
+            debugLabel: 'LPCM/PCM audio copy'
         }
     };
 
     var missingFeatureAccessorsWarned = false;
 
     function forEachBooleanFeature(callback) {
-        var definitions = webOSFeatureRegistry && webOSFeatureRegistry.getBooleanDefinitions
-            ? webOSFeatureRegistry.getBooleanDefinitions()
-            : [];
+        var definitions = webOSFeatureRegistry.getBooleanDefinitions();
 
         // A definition with no accessor would be persisted nowhere and
         // broadcast as undefined, so say so once instead of losing it quietly.
@@ -2019,7 +1849,7 @@
                 return;
             }
             forEachBooleanFeature(function (definition, accessor) {
-                accessor.set(loadRegisteredBooleanFeature(definition.key, accessor.storageKey, accessor.get()));
+                accessor.set(webOSFeatureRegistry.loadBooleanValue(definition.key, localStorage, accessor.get()));
             });
         } catch (error) {
             warnLog('Failed to load persisted webOS diagnostics settings:', error);
@@ -2032,83 +1862,28 @@
                 return;
             }
             forEachBooleanFeature(function (definition, accessor) {
-                saveRegisteredBooleanFeature(definition.key, accessor.storageKey, accessor.get());
+                webOSFeatureRegistry.saveBooleanValue(definition.key, localStorage, accessor.get());
             });
         } catch (error) {
             warnLog('Failed to save webOS diagnostics settings:', error);
         }
     }
 
-    function setFeatureFlag(enabled, reason, config) {
+    function applyBooleanFeature(accessor, enabled, reason) {
         var nextValue = !!enabled;
-        if (config.getValue() === nextValue) {
-            if (config.onNoChange) {
-                config.onNoChange();
+        if (accessor.get() === nextValue) {
+            if (accessor.onNoChange) {
+                accessor.onNoChange();
             }
             return;
         }
-        config.setValue(nextValue);
+        accessor.set(nextValue);
         savePersistedPlaybackDiagnosticsSettings();
-        if (config.syncFn) {
-            config.syncFn();
+        if (accessor.syncFn) {
+            accessor.syncFn();
         }
         emitFeatureOverridesChanged();
-        debugLog(config.debugLabel + ' changed (' + reason + '): ' + nextValue);
-    }
-
-    function setDisableAssRenderAhead(enabled, reason) {
-        setFeatureFlag(enabled, reason, {
-            getValue: function () { return disableAssRenderAhead; },
-            setValue: function (v) { disableAssRenderAhead = v; },
-            syncFn: syncAssRendererOptions,
-            debugLabel: 'ASS/libass render-ahead limit'
-        });
-    }
-
-    function setAssTimeSyncFixEnabled(enabled, reason) {
-        setFeatureFlag(enabled, reason, {
-            getValue: function () { return assTimeSyncFixEnabled; },
-            setValue: function (v) { assTimeSyncFixEnabled = v; },
-            debugLabel: 'ASS/libass time rollback fix'
-        });
-    }
-
-    function setPlaybackDiagnosticsEnabled(enabled, reason) {
-        setFeatureFlag(enabled, reason, {
-            getValue: function () { return playbackDiagnosticsEnabled; },
-            setValue: function (v) { playbackDiagnosticsEnabled = v; },
-            syncFn: updatePlaybackDiagnosticsOverlay,
-            onNoChange: updatePlaybackDiagnosticsOverlay,
-            debugLabel: 'Playback diagnostics overlay'
-        });
-    }
-
-    function setPgsForceMainThread(enabled, reason) {
-        setFeatureFlag(enabled, reason, {
-            getValue: function () { return pgsForceMainThread; },
-            setValue: function (v) { pgsForceMainThread = v; },
-            syncFn: syncPgsRendererOptionsHelper,
-            onNoChange: syncPgsRendererOptionsHelper,
-            debugLabel: 'PGS force main-thread renderer'
-        });
-    }
-
-    function setPgsPatchObjectReuse(enabled, reason) {
-        setFeatureFlag(enabled, reason, {
-            getValue: function () { return pgsPatchObjectReuse; },
-            setValue: function (v) { pgsPatchObjectReuse = v; },
-            syncFn: syncPgsRendererOptionsHelper,
-            onNoChange: syncPgsRendererOptionsHelper,
-            debugLabel: 'PGS object reuse patch'
-        });
-    }
-
-    function setLpcmAudioCopyEnabled(enabled, reason) {
-        setFeatureFlag(enabled, reason, {
-            getValue: function () { return lpcmAudioCopyEnabled; },
-            setValue: function (v) { lpcmAudioCopyEnabled = v; },
-            debugLabel: 'LPCM/PCM audio copy'
-        });
+        debugLog(accessor.debugLabel + ' changed (' + reason + '): ' + nextValue);
     }
 
     function emitFeatureOverridesChanged() {
@@ -2116,9 +1891,7 @@
         forEachBooleanFeature(function (definition, accessor) {
             values[definition.key] = !!accessor.get();
         });
-        postMessage('WebOS.featureOverrides', webOSFeatureRegistry && webOSFeatureRegistry.createOverridePayload
-            ? webOSFeatureRegistry.createOverridePayload(values)
-            : values);
+        postMessage('WebOS.featureOverrides', webOSFeatureRegistry.createOverridePayload(values));
     }
 
     function syncAssRendererOptions() {
@@ -2331,32 +2104,12 @@
         debugLog('Reset subtitle timing state (' + reason + ')');
     }
 
-    function getSubtitleScriptPatches() {
-        if (webOSSubtitleScriptPatches) {
-            return webOSSubtitleScriptPatches;
-        }
-
-        if (!subtitleScriptPatchModuleWarned) {
-            subtitleScriptPatchModuleWarned = true;
-            warnLog('webOS subtitle script patch module is unavailable');
-        }
-        return null;
-    }
-
     function shouldShowLegacyPgsFeatures() {
-        var patches = getSubtitleScriptPatches();
-        if (patches && patches.shouldShowLegacyPgsFeatures) {
-            return patches.shouldShowLegacyPgsFeatures(pgsRendererBackend);
-        }
-        return pgsRendererBackend !== 'libbitsub';
+        return webOSSubtitleScriptPatches.shouldShowLegacyPgsFeatures(pgsRendererBackend);
     }
 
     function retireUnconfirmedPgsRendererUrlHint(src, contentInspected) {
-        var patches = getSubtitleScriptPatches();
-        var mayRetire = patches && patches.shouldRetirePgsRendererUrlHint
-            ? patches.shouldRetirePgsRendererUrlHint(contentInspected)
-            : contentInspected === true;
-        if (!mayRetire) {
+        if (!webOSSubtitleScriptPatches.shouldRetirePgsRendererUrlHint(contentInspected)) {
             return;
         }
 
@@ -2383,8 +2136,7 @@
             return;
         }
 
-        var patches = getSubtitleScriptPatches();
-        var libBitsub = (patches && patches.PGS_BACKEND_LIBBITSUB) || 'libbitsub';
+        var libBitsub = webOSSubtitleScriptPatches.PGS_BACKEND_LIBBITSUB;
         var normalizedSource = source === 'url' ? 'url' : 'text';
         if (backend === pgsRendererBackend) {
             // Content that confirms the current backend hardens a URL-hint-only
@@ -2420,12 +2172,7 @@
     }
 
     function patchSubtitleRendererScriptText(text, url) {
-        var patches = getSubtitleScriptPatches();
-        if (!patches || !patches.patchSubtitleRendererScriptText) {
-            return text;
-        }
-
-        var result = patches.patchSubtitleRendererScriptText(text, {
+        var result = webOSSubtitleScriptPatches.patchSubtitleRendererScriptText(text, {
             forceMainThread: !!pgsForceMainThread,
             patchObjectReuse: !!pgsPatchObjectReuse,
             url: url || ''
@@ -2861,11 +2608,7 @@
                 // CORS failures commonly finish at readyState 4 with status 0 and
                 // an empty response before firing onerror. Treat status 0 as
                 // inspectable only when it actually exposed script content.
-                var patches = getSubtitleScriptPatches();
-                var contentInspected = patches && patches.hasUsableFetchedScriptContent
-                    ? patches.hasUsableFetchedScriptContent(xhr.status, xhr.responseText)
-                    : (xhr.status >= 200 && xhr.status < 300)
-                        || (xhr.status === 0 && typeof xhr.responseText === 'string' && xhr.responseText.length > 0);
+                var contentInspected = webOSSubtitleScriptPatches.hasUsableFetchedScriptContent(xhr.status, xhr.responseText);
                 if (contentInspected) {
                     var patchedText = patchSubtitleRendererScriptText(xhr.responseText, task.src);
                     if (patchedText !== xhr.responseText) {
@@ -2908,10 +2651,7 @@
 
     function fetchAndInjectPatchedScript(parent, script, refNode, originalInsert) {
         var src = script.src || script.getAttribute('src');
-        var patches = getSubtitleScriptPatches();
-        if (patches && patches.detectPgsRendererBackend) {
-            setPgsRendererBackend(patches.detectPgsRendererBackend('', src), src, 'url');
-        }
+        setPgsRendererBackend(webOSSubtitleScriptPatches.detectPgsRendererBackend('', src), src, 'url');
         var speculative = !isLikelySubtitleRendererScriptUrl(src)
             && playbackState !== PlaybackState.PLAYING
             && !isPlaybackStarting()
@@ -3057,29 +2797,13 @@
     }
 
     function evaluateAssWorkerVideoTimeSample(entry, message, now) {
-        if (webOSAssTimeSync && webOSAssTimeSync.evaluateVideoTimeSample) {
-            return webOSAssTimeSync.evaluateVideoTimeSample(entry, message, now, {
-                enabled: assTimeSyncFixEnabled,
-                backwardToleranceSeconds: ASS_TIME_SYNC_BACKWARD_TOLERANCE_SECONDS,
-                seekBackSeconds: ASS_TIME_SYNC_SEEK_BACK_SECONDS,
-                maxClampLeadSeconds: ASS_TIME_SYNC_MAX_CLAMP_LEAD_SECONDS,
-                maxClampRunSeconds: ASS_TIME_SYNC_MAX_CLAMP_RUN_SECONDS
-            });
-        }
-
-        if (!assTimeSyncModuleWarned) {
-            assTimeSyncModuleWarned = true;
-            warnLog('ASS time-sync module is unavailable; rollback correction is disabled.');
-        }
-
-        return {
-            hasCurrentTime: typeof message.currentTime === 'number' && !isNaN(message.currentTime),
-            currentTime: message.currentTime,
-            isPaused: typeof message.isPaused === 'boolean' ? message.isPaused : entry.lastPostedPaused,
-            rate: typeof message.rate === 'number' && message.rate > 0 ? message.rate : entry.lastPostedRate,
-            resetAnchor: false,
-            clamped: false
-        };
+        return webOSAssTimeSync.evaluateVideoTimeSample(entry, message, now, {
+            enabled: assTimeSyncFixEnabled,
+            backwardToleranceSeconds: ASS_TIME_SYNC_BACKWARD_TOLERANCE_SECONDS,
+            seekBackSeconds: ASS_TIME_SYNC_SEEK_BACK_SECONDS,
+            maxClampLeadSeconds: ASS_TIME_SYNC_MAX_CLAMP_LEAD_SECONDS,
+            maxClampRunSeconds: ASS_TIME_SYNC_MAX_CLAMP_RUN_SECONDS
+        });
     }
 
     function patchAssWorkerVideoMessage(worker, message) {
@@ -3190,14 +2914,14 @@
         var container = document.createElement('div');
         container.className = 'checkboxContainer checkboxContainer-withDescription webos-hdr-ui-dim-control';
         container.innerHTML = '<label class="webos-hdr-ui-dim-header">' +
-            '<span>' + getRegisteredFeatureTitle('hdrUiDimBrightness', 'webOS: HDR/DV UI brightness') + '</span>' +
+            '<span>' + hdrUiDimDef.title + '</span>' +
             '<span class="webos-hdr-ui-dim-value"></span>' +
             '</label>' +
             '<div class="webos-hdr-ui-dim-slider-wrap">' +
             '<input type="range" class="webosHdrUiDimSlider" min="' + HDR_UI_DIM_MIN_PERCENT.toString() + '" max="' + HDR_UI_DIM_MAX_PERCENT.toString() + '" step="1" />' +
             '</div>' +
             '<div class="fieldDescription checkboxFieldDescription">' +
-            getRegisteredFeatureDescription('hdrUiDimBrightness', 'Adjust overlay UI and ASS/PGS subtitle brightness during HDR/Dolby Vision playback. Lower percentage = darker.') +
+            hdrUiDimDef.description +
             '</div>';
         return container;
     }
@@ -3206,14 +2930,14 @@
         var container = document.createElement('div');
         container.className = 'checkboxContainer checkboxContainer-withDescription webos-hdr-ui-dim-control webos-hdr-subtitle-opacity-control';
         container.innerHTML = '<label class="webos-hdr-ui-dim-header">' +
-            '<span>' + getRegisteredFeatureTitle('hdrSubtitleOpacity', 'webOS: HDR/DV subtitle opacity') + '</span>' +
+            '<span>' + hdrSubtitleOpacityDef.title + '</span>' +
             '<span class="webos-hdr-subtitle-opacity-value"></span>' +
             '</label>' +
             '<div class="webos-hdr-ui-dim-slider-wrap">' +
             '<input type="range" class="webosHdrSubtitleOpacitySlider" min="' + HDR_SUBTITLE_MIN_OPACITY_PERCENT.toString() + '" max="' + HDR_SUBTITLE_MAX_OPACITY_PERCENT.toString() + '" step="1" />' +
             '</div>' +
             '<div class="fieldDescription checkboxFieldDescription">' +
-            getRegisteredFeatureDescription('hdrSubtitleOpacity', 'Adjust ASS/PGS subtitle opacity during HDR/Dolby Vision playback.') +
+            hdrSubtitleOpacityDef.description +
             '</div>';
         return container;
     }
@@ -3605,24 +3329,21 @@
         }
 
         var hdrGroup = ensureWebOSSettingsGroup(settingsRoot, 'webos-settings-group-hdr', 'webOS HDR UI');
-        var audioGroup = ensureWebOSSettingsGroup(settingsRoot, 'webos-settings-group-audio', 'webOS audio');
-        var assGroup = ensureWebOSSettingsGroup(settingsRoot, 'webos-settings-group-ass', 'webOS ASS subtitles');
         var showLegacyPgsFeatures = shouldShowLegacyPgsFeatures();
-        var pgsGroup = showLegacyPgsFeatures
-            ? ensureWebOSSettingsGroup(settingsRoot, 'webos-settings-group-pgs', 'webOS PGS subtitles')
-            : null;
         if (!showLegacyPgsFeatures) {
             removeLegacyPgsSettingsGroup();
         }
-        var diagnosticsGroup = ensureWebOSSettingsGroup(settingsRoot, 'webos-settings-group-diagnostics', 'webOS diagnostics');
+        var checkboxGroups = {
+            audio: ensureWebOSSettingsGroup(settingsRoot, 'webos-settings-group-audio', 'webOS audio'),
+            ass: ensureWebOSSettingsGroup(settingsRoot, 'webos-settings-group-ass', 'webOS ASS subtitles'),
+            pgs: showLegacyPgsFeatures
+                ? ensureWebOSSettingsGroup(settingsRoot, 'webos-settings-group-pgs', 'webOS PGS subtitles')
+                : null,
+            diagnostics: ensureWebOSSettingsGroup(settingsRoot, 'webos-settings-group-diagnostics', 'webOS diagnostics')
+        };
+
         var hdrDimContainer = getControlContainerBySelector('.webosHdrUiDimSlider');
         var hdrSubtitleOpacityContainer = getControlContainerBySelector('.webosHdrSubtitleOpacitySlider');
-        var lpcmAudioCopyContainer = getControlContainerBySelector('.chkWebOSLpcmAudioCopy');
-        var assTimeSyncContainer = getControlContainerBySelector('.chkWebOSAssTimeSyncFix');
-        var assRenderAheadContainer = getControlContainerBySelector('.chkWebOSDisableAssRenderAhead');
-        var diagnosticsContainer = getControlContainerBySelector('.chkWebOSPlaybackDiagnostics');
-        var pgsForceMainThreadContainer = getControlContainerBySelector('.chkWebOSPgsForceMainThread');
-        var pgsPatchObjectReuseContainer = getControlContainerBySelector('.chkWebOSPgsPatchObjectReuse');
 
         if (!hdrDimContainer) {
             hdrDimContainer = createHdrUiDimControlContainer();
@@ -3634,72 +3355,27 @@
         }
         appendControlToGroup(hdrGroup, hdrSubtitleOpacityContainer);
 
-        if (!lpcmAudioCopyContainer) {
-            lpcmAudioCopyContainer = createWebOSCheckboxControlContainer(
-                'chkWebOSLpcmAudioCopy',
-                getRegisteredFeatureTitle('lpcmAudioCopyEnabled', 'webOS: Allow LPCM/PCM audio copy'),
-                getRegisteredFeatureDescription('lpcmAudioCopyEnabled', 'Experimental. Adds Blu-ray/DVD LPCM and common PCM codecs to video direct-play audio codec lists. Enable only when ARC/eARC and the receiver can handle multichannel PCM. Restart playback after changing.')
-            );
-        }
-        appendControlToGroup(audioGroup, lpcmAudioCopyContainer);
-
-        if (!assRenderAheadContainer) {
-            assRenderAheadContainer = createWebOSCheckboxControlContainer(
-                'chkWebOSDisableAssRenderAhead',
-                getRegisteredFeatureTitle('disableAssRenderAhead', 'webOS: Disable ASS render-ahead'),
-                getRegisteredFeatureDescription('disableAssRenderAhead', 'Disables Jellyfin/libass-wasm one-shot prerender cache on webOS. This avoids cached ASS animation frames being replayed out of sync. Restart playback after changing.')
-            );
-        }
-        if (!assTimeSyncContainer) {
-            assTimeSyncContainer = createWebOSCheckboxControlContainer(
-                'chkWebOSAssTimeSyncFix',
-                getRegisteredFeatureTitle('assTimeSyncFixEnabled', 'webOS: Fix ASS time rollback'),
-                getRegisteredFeatureDescription('assTimeSyncFixEnabled', 'Clamps small backward video-time samples sent to libass on webOS. Takes effect immediately for new worker messages; restart playback if unsure.')
-            );
-        }
-        appendControlToGroup(assGroup, assTimeSyncContainer);
-        appendControlToGroup(assGroup, assRenderAheadContainer);
-
-        if (!diagnosticsContainer) {
-            diagnosticsContainer = createWebOSCheckboxControlContainer(
-                'chkWebOSPlaybackDiagnostics',
-                getRegisteredFeatureTitle('playbackDiagnosticsEnabled', 'webOS: Playback diagnostics overlay'),
-                getRegisteredFeatureDescription('playbackDiagnosticsEnabled', 'Shows rAF, video-frame callback, video quality, and timing data on top of playback.')
-            );
-        }
-
-        if (showLegacyPgsFeatures) {
-            if (!pgsForceMainThreadContainer) {
-                pgsForceMainThreadContainer = createWebOSCheckboxControlContainer(
-                    'chkWebOSPgsForceMainThread',
-                    getRegisteredFeatureTitle('pgsForceMainThread', 'webOS: Force PGS main-thread renderer'),
-                    getRegisteredFeatureDescription('pgsForceMainThread', 'Diagnostic switch for PGS stale-text tests. Restart playback after changing; restart the app for a clean script-load test.')
-                );
-            }
-            appendControlToGroup(pgsGroup, pgsForceMainThreadContainer);
-
-            if (!pgsPatchObjectReuseContainer) {
-                pgsPatchObjectReuseContainer = createWebOSCheckboxControlContainer(
-                    'chkWebOSPgsPatchObjectReuse',
-                    getRegisteredFeatureTitle('pgsPatchObjectReuse', 'webOS: Patch PGS object reuse'),
-                    getRegisteredFeatureDescription('pgsPatchObjectReuse', 'Diagnostic switch for reused PGS object ids. Uses the newest ODS sequence when enabled. Restart playback after changing.')
-                );
-            }
-            appendControlToGroup(pgsGroup, pgsPatchObjectReuseContainer);
-        }
-        appendControlToGroup(diagnosticsGroup, diagnosticsContainer);
-
-        // Wired from the accessor table rather than six hand-written blocks.
-        // The blocks were identical apart from the class and the setter, and
-        // forgetting one was silent: the checkbox rendered and toggled on
-        // screen while nothing ever reached setFeatureFlag, so the setting
-        // neither persisted nor broadcast.
+        // Both control creation and event wiring walk core.features via
+        // BOOLEAN_FEATURE_ACCESSORS so adding a boolean feature in one place
+        // automatically renders, persists, and broadcasts it.
         forEachBooleanFeature(function (definition, accessor) {
-            if (!accessor.checkboxClass || !accessor.apply) {
+            var group = checkboxGroups[definition.group];
+            if (!group || !accessor.checkboxClass) {
                 return;
             }
 
-            var checkbox = document.querySelector('.' + accessor.checkboxClass);
+            var selector = '.' + accessor.checkboxClass;
+            var container = getControlContainerBySelector(selector);
+            if (!container) {
+                container = createWebOSCheckboxControlContainer(
+                    accessor.checkboxClass,
+                    definition.title,
+                    definition.description
+                );
+            }
+            appendControlToGroup(group, container);
+
+            var checkbox = container.querySelector ? container.querySelector(selector) : document.querySelector(selector);
             if (!checkbox) {
                 return;
             }
@@ -3710,7 +3386,7 @@
             }
 
             checkbox.addEventListener('change', function () {
-                accessor.apply(checkbox.checked, 'settings-page');
+                applyBooleanFeature(accessor, checkbox.checked, 'settings-page');
             });
             checkbox.setAttribute('data-webos-init', 'true');
         });
@@ -4594,37 +4270,6 @@
         }, HDR_UI_INFO_FALLBACK_SCAN_INTERVAL);
     }
 
-    function getHdrDecisions() {
-        if (webOSHdrDecisions) {
-            return webOSHdrDecisions;
-        }
-
-        if (!hdrDecisionModuleWarned) {
-            hdrDecisionModuleWarned = true;
-            warnLog('webOS HDR decision module is unavailable');
-        }
-        return null;
-    }
-
-    // The OSD scan reads whole containers, title included, so it must not use
-    // the permissive metadata-field test.
-    function isHdrDynamicRangeUiText(value) {
-        var decisions = getHdrDecisions();
-        return !!(decisions && decisions.isHdrDynamicRangeUiText && decisions.isHdrDynamicRangeUiText(value));
-    }
-
-    function isSdrDynamicRangeText(value) {
-        var decisions = getHdrDecisions();
-        return !!(decisions && decisions.isSdrDynamicRangeText && decisions.isSdrDynamicRangeText(value));
-    }
-
-    function getDynamicRangeHintFromMediaInfo(mediaInfo) {
-        var decisions = getHdrDecisions();
-        return decisions && decisions.getDynamicRangeHintFromMediaInfo
-            ? decisions.getDynamicRangeHintFromMediaInfo(mediaInfo)
-            : 'unknown';
-    }
-
     var AUDIO_ONLY_MEDIA_SESSION_TYPES = {
         audio: true,
         audiobook: true,
@@ -4738,63 +4383,19 @@
                     continue;
                 }
 
-                if (isHdrDynamicRangeUiText(text)) {
+                // The OSD scan reads whole containers, title included, so it
+                // must use the strict UI-label test rather than metadata-field
+                // matching.
+                if (webOSHdrDecisions.isHdrDynamicRangeUiText(text)) {
                     return 'hdr';
                 }
-                if (isSdrDynamicRangeText(text)) {
+                if (webOSHdrDecisions.isSdrDynamicRangeText(text)) {
                     sawSdr = true;
                 }
             }
         }
 
         return sawSdr ? 'sdr' : 'unknown';
-    }
-
-    function getSelectedMediaSourceId(value) {
-        var decisions = getHdrDecisions();
-        return decisions && decisions.getSelectedMediaSourceId
-            ? decisions.getSelectedMediaSourceId(value)
-            : null;
-    }
-
-    function normalizePlaybackVideoDelivery(value) {
-        var decisions = getHdrDecisions();
-        return decisions && decisions.normalizePlaybackVideoDelivery
-            ? decisions.normalizePlaybackVideoDelivery(value)
-            : 'unknown';
-    }
-
-    function isPlaybackVideoCopiedOrDirect(delivery) {
-        var decisions = getHdrDecisions();
-        return !!(decisions && decisions.isPlaybackVideoCopiedOrDirect && decisions.isPlaybackVideoCopiedOrDirect(delivery));
-    }
-
-    function getSelectedPlaybackInfoMediaSource(payload, mediaSourceId) {
-        var decisions = getHdrDecisions();
-        return decisions && decisions.getSelectedPlaybackInfoMediaSource
-            ? decisions.getSelectedPlaybackInfoMediaSource(payload, mediaSourceId)
-            : null;
-    }
-
-    function getPlaybackVideoDeliveryFromPlaybackInfoPayload(payload, mediaSourceId) {
-        var decisions = getHdrDecisions();
-        return decisions && decisions.getPlaybackVideoDeliveryFromPlaybackInfoPayload
-            ? decisions.getPlaybackVideoDeliveryFromPlaybackInfoPayload(payload, mediaSourceId)
-            : 'unknown';
-    }
-
-    function getPlaybackVideoDeliveryFromSession(session) {
-        var decisions = getHdrDecisions();
-        return decisions && decisions.getPlaybackVideoDeliveryFromSession
-            ? decisions.getPlaybackVideoDeliveryFromSession(session)
-            : 'unknown';
-    }
-
-    function getDynamicRangeHintFromItem(item, mediaSourceId) {
-        var decisions = getHdrDecisions();
-        return decisions && decisions.getDynamicRangeHintFromItem
-            ? decisions.getDynamicRangeHintFromItem(item, mediaSourceId)
-            : 'unknown';
     }
 
     function getCurrentApiClient() {
@@ -4827,7 +4428,7 @@
     }
 
     function cachePlaybackInfoVideoDeliveryHint(itemId, mediaSourceId, videoDelivery) {
-        var normalizedVideoDelivery = normalizePlaybackVideoDelivery(videoDelivery);
+        var normalizedVideoDelivery = webOSHdrDecisions.normalizePlaybackVideoDelivery(videoDelivery);
         if (!itemId || normalizedVideoDelivery === 'unknown') {
             return;
         }
@@ -4913,7 +4514,7 @@
         }
 
         mediaItemDynamicRangeInFlight[cacheKey] = request.then(function (item) {
-            var hint = getDynamicRangeHintFromItem(item, normalizedMediaSourceId);
+            var hint = webOSHdrDecisions.getDynamicRangeHintFromItem(item, normalizedMediaSourceId);
             // Bound the cache so a long-running session that browses many items
             // cannot grow it without limit.
             if (Object.keys(mediaItemDynamicRangeCache).length >= MEDIA_DYNAMIC_RANGE_CACHE_LIMIT) {
@@ -4957,51 +4558,22 @@
         }
     }
 
-    function getPlaybackInfoPatches() {
-        if (webOSPlaybackInfoPatches) {
-            return webOSPlaybackInfoPatches;
-        }
-
-        if (!playbackInfoPatchModuleWarned) {
-            playbackInfoPatchModuleWarned = true;
-            warnLog('webOS PlaybackInfo patch module is unavailable');
-        }
-        return null;
-    }
-
-    function isPlaybackInfoUrl(url) {
-        var patches = getPlaybackInfoPatches();
-        return !!(patches && patches.isPlaybackInfoUrl && patches.isPlaybackInfoUrl(url));
-    }
-
     // Classify on the path, the way isPlaybackInfoUrl already does. Testing the
     // raw string meant '/Items/x/PlaybackInfo?next=/sessions' and any hash route
     // ending in /sessions answered true here -- and the fetch wrapper checks this
     // first, so such a PlaybackInfo request was parsed as a session list and never
     // reached bitrate forcing, HDR detection or the burned-in subtitle patch.
-    function getPlaybackUrlPathname(url) {
-        var patches = getPlaybackInfoPatches();
-        return patches && patches.getUrlPathname ? patches.getUrlPathname(url) : '';
-    }
-
     function isPlaybackSessionsUrl(url) {
-        var pathname = getPlaybackUrlPathname(url).toLowerCase();
+        var pathname = webOSPlaybackInfoPatches.getUrlPathname(url).toLowerCase();
         if (pathname.charAt(pathname.length - 1) === '/') {
             pathname = pathname.substring(0, pathname.length - 1);
         }
         return pathname.substring(pathname.length - 9) === '/sessions';
     }
 
-    function getPlaybackQueryParameterValue(url, name) {
-        var patches = getPlaybackInfoPatches();
-        return patches && patches.getQueryParameterValue
-            ? patches.getQueryParameterValue(url, name)
-            : null;
-    }
-
     function getPlaybackSessionDeviceId(transcodingUrl) {
-        var deviceId = getPlaybackQueryParameterValue(transcodingUrl, 'DeviceId')
-            || getPlaybackQueryParameterValue(transcodingUrl, 'deviceId');
+        var deviceId = webOSPlaybackInfoPatches.getQueryParameterValue(transcodingUrl, 'DeviceId')
+            || webOSPlaybackInfoPatches.getQueryParameterValue(transcodingUrl, 'deviceId');
         if (!deviceId && window.AppInfo) {
             deviceId = window.AppInfo.deviceId || window.AppInfo.DeviceId;
         }
@@ -5033,8 +4605,8 @@
         // Jellyfin 12 disables legacy `api_key` by default while still
         // accepting `ApiKey` (accepted by Jellyfin 10.x too), so preserve only
         // that credential under `ApiKey`.
-        var apiKey = getPlaybackQueryParameterValue(playbackInfoUrl, 'ApiKey')
-            || getPlaybackQueryParameterValue(playbackInfoUrl, 'api_key');
+        var apiKey = webOSPlaybackInfoPatches.getQueryParameterValue(playbackInfoUrl, 'ApiKey')
+            || webOSPlaybackInfoPatches.getQueryParameterValue(playbackInfoUrl, 'api_key');
         if (apiKey) {
             query.push('ApiKey=' + encodeURIComponent(apiKey));
         }
@@ -5161,7 +4733,7 @@
         }
 
         var session = findCurrentPlaybackSession(payload, probe);
-        var delivery = getPlaybackVideoDeliveryFromSession(session);
+        var delivery = webOSHdrDecisions.getPlaybackVideoDeliveryFromSession(session);
         if (delivery === 'unknown') {
             return false;
         }
@@ -5360,10 +4932,7 @@
             if (!storage) {
                 return false;
             }
-            var patches = getPlaybackInfoPatches();
-            return !!(patches
-                && patches.hasStoredConcreteVideoQualitySelection
-                && patches.hasStoredConcreteVideoQualitySelection(storage));
+            return !!webOSPlaybackInfoPatches.hasStoredConcreteVideoQualitySelection(storage);
         } catch (error) {
             debugLog('Failed to read Jellyfin quality selection setting:', error && error.message ? error.message : error);
             return false;
@@ -5371,15 +4940,14 @@
     }
 
     function applyPlaybackInfoMaxBitrateUrlAndArmForce(url, source) {
-        var patches = getPlaybackInfoPatches();
-        if (!patches || !patches.enforceMaxBitrateUrl || !patches.isPlaybackInfoUrl || !patches.isPlaybackInfoUrl(url)) {
+        if (!webOSPlaybackInfoPatches.isPlaybackInfoUrl(url)) {
             return {
                 url: url,
                 targetBitrate: 0
             };
         }
 
-        var playbackInfoItemId = extractItemIdFromPlaybackInfoUrl(url);
+        var playbackInfoItemId = webOSPlaybackInfoPatches.extractItemIdFromPlaybackInfoUrl(url);
         if (!shouldForcePlaybackStartMaxBitrate()
             && playbackInfoItemId
             && playbackInfoItemId !== currentMediaSessionItemId
@@ -5408,7 +4976,7 @@
             && !storedConcreteQualityPickAtArm
             && !hasStoredConcreteQualitySelection();
         var minimumBitrate = shouldForce ? getHighestKnownBitrateOption() : 0;
-        var patched = patches.enforceMaxBitrateUrl(url, minimumBitrate, PLAYBACK_INFO_MAX_BITRATE_PARAM);
+        var patched = webOSPlaybackInfoPatches.enforceMaxBitrateUrl(url, minimumBitrate, PLAYBACK_INFO_MAX_BITRATE_PARAM);
         if (shouldForce) {
             markPlaybackStartMaxBitrateForced(source, patched.targetBitrate);
         }
@@ -5420,27 +4988,17 @@
     }
 
     function enforcePlaybackInfoMaxBitrateBody(body, targetBitrate, source) {
-        var patches = getPlaybackInfoPatches();
-        return patches && patches.enforceMaxBitrateBody
-            ? patches.enforceMaxBitrateBody(body, targetBitrate, {
-                source: source,
-                debugLog: debugLog,
-                patchProfile: applyPlaybackCompatibilityProfilePatches
-            })
-            : body;
-    }
-
-    function extractItemIdFromPlaybackInfoUrl(url) {
-        var patches = getPlaybackInfoPatches();
-        return patches && patches.extractItemIdFromPlaybackInfoUrl
-            ? patches.extractItemIdFromPlaybackInfoUrl(url)
-            : null;
+        return webOSPlaybackInfoPatches.enforceMaxBitrateBody(body, targetBitrate, {
+            source: source,
+            debugLog: debugLog,
+            patchProfile: applyPlaybackCompatibilityProfilePatches
+        });
     }
 
     function createPlaybackInfoRequestContext(url) {
         playbackInfoRequestSequence++;
         latestPlaybackInfoRequestSequence = playbackInfoRequestSequence;
-        latestPlaybackInfoRequestItemId = extractItemIdFromPlaybackInfoUrl(url);
+        latestPlaybackInfoRequestItemId = webOSPlaybackInfoPatches.extractItemIdFromPlaybackInfoUrl(url);
         return {
             epoch: playbackInfoPlaybackEpoch,
             sequence: playbackInfoRequestSequence,
@@ -5502,7 +5060,7 @@
     }
 
     function rememberPendingPlaybackInfoDynamicRange(itemId, mediaSourceId, hint, videoDelivery, context, reason) {
-        var normalizedVideoDelivery = normalizePlaybackVideoDelivery(videoDelivery);
+        var normalizedVideoDelivery = webOSHdrDecisions.normalizePlaybackVideoDelivery(videoDelivery);
         if (hint !== 'hdr' && hint !== 'sdr' && normalizedVideoDelivery === 'unknown') {
             return;
         }
@@ -5562,21 +5120,9 @@
         return false;
     }
 
-    function getDynamicRangeHintFromPlaybackInfoPayload(payload, mediaSourceId) {
-        var decisions = getHdrDecisions();
-        return decisions && decisions.getDynamicRangeHintFromPlaybackInfoPayload
-            ? decisions.getDynamicRangeHintFromPlaybackInfoPayload(payload, mediaSourceId)
-            : 'unknown';
-    }
-
     function isSubtitleMediaStream(stream) {
-        var streams = getMediaStreamHelpers();
-        if (!streams) {
-            return false;
-        }
-
-        if (streams.hasDeclaredStreamType(stream)) {
-            return streams.isSubtitleMediaStream(stream);
+        if (webOSMediaStreams.hasDeclaredStreamType(stream)) {
+            return webOSMediaStreams.isSubtitleMediaStream(stream);
         }
 
         // Diagnostics only: when a stream declares no type at all, a recognised
@@ -5690,20 +5236,10 @@
         setPlaybackDynamicRange(pendingHint, 'playbackinfo-pending');
     }
 
-    function getMediaStreamHelpers() {
-        var runtime = window.__JellyfinWebOSPatchRuntime;
-        return runtime && runtime.get ? runtime.get('core.mediaStreams') : null;
-    }
-
-    function isVideoMediaStream(stream) {
-        var streams = getMediaStreamHelpers();
-        return streams ? streams.isVideoMediaStream(stream) : false;
-    }
-
     function getVideoStreamDiagnostic(payload, mediaSourceId) {
         // VideoProfileNotSupported and friends are decided from these exact
         // fields, so print them next to the reason instead of guessing.
-        var selectedSource = getSelectedPlaybackInfoMediaSource(payload, mediaSourceId);
+        var selectedSource = webOSHdrDecisions.getSelectedPlaybackInfoMediaSource(payload, mediaSourceId);
         if (!selectedSource) {
             return 'none';
         }
@@ -5711,7 +5247,7 @@
         var streams = toArray(selectedSource.MediaStreams || selectedSource.mediaStreams);
         for (var i = 0; i < streams.length; i++) {
             var stream = streams[i];
-            if (!isVideoMediaStream(stream)) {
+            if (!webOSMediaStreams.isVideoMediaStream(stream)) {
                 continue;
             }
 
@@ -5730,7 +5266,7 @@
     function getTranscodeReasonsDiagnostic(payload, mediaSourceId) {
         // Jellyfin puts the decision it actually made in the transcoding URL, so
         // this is the authoritative answer to "why is this transcoding".
-        var selectedSource = getSelectedPlaybackInfoMediaSource(payload, mediaSourceId);
+        var selectedSource = webOSHdrDecisions.getSelectedPlaybackInfoMediaSource(payload, mediaSourceId);
         if (!selectedSource) {
             return 'none';
         }
@@ -5740,10 +5276,7 @@
             return 'direct';
         }
 
-        var patches = getPlaybackInfoPatches();
-        var reasons = patches && patches.getQueryParameterValue
-            ? patches.getQueryParameterValue(transcodingUrl, 'TranscodeReasons')
-            : null;
+        var reasons = webOSPlaybackInfoPatches.getQueryParameterValue(transcodingUrl, 'TranscodeReasons');
         return reasons || 'unlisted';
     }
 
@@ -5767,7 +5300,7 @@
             return 'none';
         }
 
-        var selectedSource = getSelectedPlaybackInfoMediaSource(payload, mediaSourceId);
+        var selectedSource = webOSHdrDecisions.getSelectedPlaybackInfoMediaSource(payload, mediaSourceId);
         if (!selectedSource) {
             return 'none';
         }
@@ -5811,15 +5344,15 @@
     }
 
     function applyDynamicRangeFromPlaybackInfo(payload, sourceUrl, reason, context) {
-        if (!isPlaybackInfoUrl(sourceUrl)) {
+        if (!webOSPlaybackInfoPatches.isPlaybackInfoUrl(sourceUrl)) {
             return;
         }
 
-        var itemId = extractItemIdFromPlaybackInfoUrl(sourceUrl);
-        var mediaSourceId = getSelectedMediaSourceId(payload) || currentPlaybackMediaSourceId;
-        var selectedMediaSource = getSelectedPlaybackInfoMediaSource(payload, mediaSourceId);
-        var hint = getDynamicRangeHintFromPlaybackInfoPayload(payload, mediaSourceId);
-        var videoDelivery = getPlaybackVideoDeliveryFromPlaybackInfoPayload(payload, mediaSourceId);
+        var itemId = webOSPlaybackInfoPatches.extractItemIdFromPlaybackInfoUrl(sourceUrl);
+        var mediaSourceId = webOSHdrDecisions.getSelectedMediaSourceId(payload) || currentPlaybackMediaSourceId;
+        var selectedMediaSource = webOSHdrDecisions.getSelectedPlaybackInfoMediaSource(payload, mediaSourceId);
+        var hint = webOSHdrDecisions.getDynamicRangeHintFromPlaybackInfoPayload(payload, mediaSourceId);
+        var videoDelivery = webOSHdrDecisions.getPlaybackVideoDeliveryFromPlaybackInfoPayload(payload, mediaSourceId);
         var pgsDeliveryDiagnostic = getPgsSubtitleDeliveryDiagnostic(payload, mediaSourceId);
         var transcodeReasonsDiagnostic = getTranscodeReasonsDiagnostic(payload, mediaSourceId);
         var videoStreamDiagnostic = getVideoStreamDiagnostic(payload, mediaSourceId);
@@ -5867,7 +5400,7 @@
     }
 
     function isSubtitleDeliveryUrl(url) {
-        return getPlaybackUrlPathname(url).toLowerCase().indexOf('/subtitles/') !== -1;
+        return webOSPlaybackInfoPatches.getUrlPathname(url).toLowerCase().indexOf('/subtitles/') !== -1;
     }
 
     function recordSubtitleFetchDiagnostic(url, status, bytes, body) {
@@ -5969,27 +5502,19 @@
     }
 
     function patchBurnedInSubtitleDelivery(payload, source) {
-        var patches = getPlaybackInfoPatches();
-        if (!patches || !patches.patchBurnedInSubtitleDelivery) {
-            subtitleBurnInFixDiagnostic = 'nomodule';
-            return false;
-        }
-
         // The returned TranscodingUrl is the only honest signal here: a server
         // that can burn the subtitle in announces it (10.10+ MediaInfoHelper
         // appends `&alwaysBurnInSubtitleWhenTranscoding=true`), and a server
         // that does not announce it cannot burn it in either, so there is
         // nothing to de-duplicate. Reading the localStorage setting instead
         // would force Encode on those servers and leave no subtitle at all.
-        var burnInFromResponse = patches.hasAlwaysBurnInSubtitleTranscodingUrl
-            ? patches.hasAlwaysBurnInSubtitleTranscodingUrl(payload)
-            : false;
+        var burnInFromResponse = webOSPlaybackInfoPatches.hasAlwaysBurnInSubtitleTranscodingUrl(payload);
         if (!burnInFromResponse) {
             subtitleBurnInFixDiagnostic = 'off';
             return false;
         }
 
-        var changed = patches.patchBurnedInSubtitleDelivery(payload, {
+        var changed = webOSPlaybackInfoPatches.patchBurnedInSubtitleDelivery(payload, {
             source: source,
             debugLog: debugLog
         });
@@ -6034,7 +5559,7 @@
     }
 
     function inspectPlaybackInfoFetchResult(fetchResult, url, context) {
-        if (!isPlaybackInfoUrl(url) || !fetchResult || typeof fetchResult.then !== 'function') {
+        if (!webOSPlaybackInfoPatches.isPlaybackInfoUrl(url) || !fetchResult || typeof fetchResult.then !== 'function') {
             return fetchResult;
         }
 
@@ -6193,7 +5718,7 @@
         // listener is registered from open(), so it runs before any handler the
         // api client assigns afterwards. That is the only window in which the
         // response body can still be corrected.
-        if (!xhr || xhr.readyState !== 4 || !isPlaybackInfoUrl(xhr.__webOsPlaybackInfoUrl)) {
+        if (!xhr || xhr.readyState !== 4 || !webOSPlaybackInfoPatches.isPlaybackInfoUrl(xhr.__webOsPlaybackInfoUrl)) {
             return;
         }
 
@@ -6203,7 +5728,7 @@
 
     function inspectPlaybackInfoXhrResponse(xhr) {
         try {
-            if (!xhr || !isPlaybackInfoUrl(xhr.__webOsPlaybackInfoUrl)) {
+            if (!xhr || !webOSPlaybackInfoPatches.isPlaybackInfoUrl(xhr.__webOsPlaybackInfoUrl)) {
                 return;
             }
             if (xhr.__webOsPlaybackInfoInspected) {
@@ -6379,7 +5904,7 @@
                     return inspectSubtitleFetchResult(originalFetch.apply(fetchThis, arguments), url);
                 }
 
-                if (isPlaybackInfoUrl(url)) {
+                if (webOSPlaybackInfoPatches.isPlaybackInfoUrl(url)) {
                     return handlePlaybackInfoFetch(fetchThis, input, init, hasInitArgument, url);
                 }
 
@@ -6495,7 +6020,7 @@
                     this.__webOsPlaybackInfoInspected = false;
                     this.__webOsPlaybackInfoBurnInHandled = false;
                     this.__webOsPlaybackInfoHeaders = {};
-                    if (isPlaybackInfoUrl(requestUrl)) {
+                    if (webOSPlaybackInfoPatches.isPlaybackInfoUrl(requestUrl)) {
                         var enforcedXhrBitrate = applyPlaybackInfoMaxBitrateUrlAndArmForce(requestUrl, 'xhr');
                         requestUrl = enforcedXhrBitrate.url;
                         this.__webOsPlaybackInfoMaxBitrate = enforcedXhrBitrate.targetBitrate;
@@ -6532,7 +6057,7 @@
                     this.__webOsPlaybackSessionsUrl = isPlaybackSessionsUrl(requestUrl) ? requestUrl : null;
                     // Classified once here rather than re-derived from the URL
                     // in setRequestHeader (called per header) and send().
-                    this.__webOsIsPlaybackInfo = isPlaybackInfoUrl(requestUrl);
+                    this.__webOsIsPlaybackInfo = webOSPlaybackInfoPatches.isPlaybackInfoUrl(requestUrl);
                     this.__webOsSubtitleUrl = isSubtitleDeliveryUrl(requestUrl) ? requestUrl : null;
                     return originalXhrOpen.apply(this, openArgs);
                 };
@@ -6587,7 +6112,7 @@
     function isHdrUiDimmingAllowedForCurrentPlayback() {
         return playbackState === PlaybackState.PLAYING
             && playbackDynamicRange === 'hdr'
-            && isPlaybackVideoCopiedOrDirect(playbackVideoDelivery);
+            && webOSHdrDecisions.isPlaybackVideoCopiedOrDirect(playbackVideoDelivery);
     }
 
     function applyPlaybackVideoDelivery(nextDelivery, reason, authoritative) {
@@ -6616,7 +6141,7 @@
     }
 
     function setPlaybackVideoDelivery(nextDelivery, reason, authoritative) {
-        nextDelivery = normalizePlaybackVideoDelivery(nextDelivery);
+        nextDelivery = webOSHdrDecisions.normalizePlaybackVideoDelivery(nextDelivery);
         authoritative = !!authoritative;
 
         // A PlaybackInfo response predicts what the server was asked for; a
@@ -6735,11 +6260,6 @@
 
     function applyPlaybackCompatibilityProfilePatches(profile) {
         if (!profile || typeof profile !== 'object') {
-            return profile;
-        }
-
-        if (!webOSProfilePatches || !webOSProfilePatches.applyPlaybackCompatibilityProfilePatches) {
-            warnLog('webOS playback profile patch module is unavailable');
             return profile;
         }
 
@@ -6915,7 +6435,7 @@
             }
 
             var itemId = mediaInfo && mediaInfo.itemId ? mediaInfo.itemId.toString() : null;
-            var mediaSourceId = getSelectedMediaSourceId(mediaInfo);
+            var mediaSourceId = webOSHdrDecisions.getSelectedMediaSourceId(mediaInfo);
             var normalizedMediaSourceId = mediaSourceId ? mediaSourceId.toString() : null;
             var previousItemId = currentMediaSessionItemId;
             if (itemId && playbackState !== PlaybackState.EXITING) {
@@ -6929,7 +6449,7 @@
             }
             setCurrentPlaybackItemId(itemId, mediaSourceId, 'item-changed');
 
-            var dynamicRangeHint = getDynamicRangeHintFromMediaInfo(mediaInfo);
+            var dynamicRangeHint = webOSHdrDecisions.getDynamicRangeHintFromMediaInfo(mediaInfo);
             hdrDetectionMediaSessionLastHint = dynamicRangeHint;
             if (dynamicRangeHint !== 'unknown') {
                 setPlaybackDynamicRange(dynamicRangeHint, 'media-session');

@@ -132,66 +132,114 @@ const root = path.resolve(__dirname, '..', '..');
     );
 }
 
-// Every registered boolean feature must have a checkbox class and a setter in
-// the accessor table, and the settings UI must be driven from that table rather
-// than six hand-written blocks. Forgetting a block was silent: the checkbox
-// rendered and toggled on screen while nothing reached setFeatureFlag, so the
-// setting neither persisted nor broadcast.
+// Every registered boolean feature must render a checkbox in its settings group
+// with its registry title/description, and toggling it must persist to
+// localStorage and broadcast WebOS.featureOverrides. Also verify legacy PGS
+// settings hide once libbitsub is detected from a script bundle.
 {
     const runtime = loadInjectedRuntime();
     const registry = runtime.window.__JellyfinWebOSPatchRuntime.get('core.features');
     const definitions = registry.getBooleanDefinitions();
-    // The working tree may hold either line ending; normalise before searching.
-    const source = fs.readFileSync(path.join(root, 'frontend', 'js', 'webOS.js'), 'utf8')
-        .split(String.fromCharCode(13)).join('');
-    const NEWLINE = String.fromCharCode(10);
+    const doc = runtime.window.document;
 
-    function readMember(entry, marker, terminator) {
-        const at = entry.indexOf(marker);
-        if (at === -1) {
-            return null;
-        }
-        const from = at + marker.length;
-        const to = entry.indexOf(terminator, from);
-        return to === -1 ? null : entry.slice(from, to).trim();
-    }
+    const settingsPage = doc.createElement('div');
+    const anchor1 = doc.createElement('div');
+    anchor1.className = 'checkboxContainer fldEnableDts';
+    const anchor2 = doc.createElement('div');
+    anchor2.className = 'checkboxContainer';
+    const anchor3 = doc.createElement('div');
+    anchor3.className = 'selectContainer';
+    settingsPage.appendChild(anchor1);
+    settingsPage.appendChild(anchor2);
+    settingsPage.appendChild(anchor3);
+    doc.body.appendChild(settingsPage);
+
+    runtime.window.location.hash = '#/mypreferencesplayback';
+    runtime.window.dispatchEvent({ type: 'hashchange' });
+    runtime.clock.tick(500);
+
+    const rootSection = doc.querySelector('.webos-settings-section-root');
+    assert.ok(rootSection, 'playback settings injection must mount .webos-settings-section-root');
 
     for (const definition of definitions) {
-        const start = source.indexOf(definition.key + ': {');
-        assert.ok(start !== -1, definition.key + ' must have an entry in BOOLEAN_FEATURE_ACCESSORS');
-        const entryEnd = source.indexOf(NEWLINE + '        },', start);
-        // Include the terminating newline so the last member has one too.
-        const entry = source.slice(start, entryEnd === -1 ? source.length : entryEnd + 1);
+        const groupEl = rootSection.querySelector('.webos-settings-group-' + definition.group);
+        assert.ok(groupEl, 'settings group must exist for ' + definition.key + ' (' + definition.group + ')');
 
-        const checkboxClass = readMember(entry, 'checkboxClass: ' + String.fromCharCode(39), String.fromCharCode(39));
-        const applyName = readMember(entry, 'apply: ', NEWLINE);
-        assert.ok(checkboxClass, definition.key + ' must carry a checkboxClass');
-        assert.ok(applyName, definition.key + ' must carry an apply');
+        const controlContainers = groupEl.querySelectorAll('.webos-settings-control');
+        const matched = controlContainers.find(function (container) {
+            const labelSpan = container.querySelector('span');
+            return labelSpan && labelSpan.textContent === definition.title;
+        });
+        assert.ok(matched, definition.key + ' must render a checkbox container using its registry title');
 
-        // Not just "appears in the file" -- the entry it was read from would
-        // satisfy that on its own. The class has to be used somewhere else too:
-        // the container lookup and the control builder both name it, so a
-        // mistyped checkboxClass (a dead checkbox and an endless settings-ensure
-        // retry) leaves it appearing exactly once.
-        const quoted = String.fromCharCode(39) + checkboxClass + String.fromCharCode(39);
-        const dotted = String.fromCharCode(39) + '.' + checkboxClass + String.fromCharCode(39);
-        assert.ok(
-            source.split(quoted).length - 1 >= 2,
-            checkboxClass + ' must be used by the control builder, not only declared in the table'
+        const descriptionEl = matched.querySelector('.checkboxFieldDescription');
+        assert.strictEqual(
+            descriptionEl && descriptionEl.textContent,
+            definition.description,
+            definition.key + ' description must come from core.features'
         );
-        assert.ok(
-            source.indexOf(dotted) !== -1,
-            checkboxClass + ' must be the selector the container lookup uses'
+
+        const checkbox = matched.querySelector('input');
+        assert.ok(checkbox, definition.key + ' must render an input checkbox');
+        assert.strictEqual(
+            checkbox.checked,
+            definition.defaultValue,
+            definition.key + ' initial checkbox state must match defaultValue'
         );
-        assert.ok(
-            source.indexOf('function ' + applyName + '(') !== -1,
-            applyName + ' must be a real setter'
+        assert.strictEqual(
+            checkbox.getAttribute('data-webos-init'),
+            'true',
+            definition.key + ' checkbox must be wired on injection'
+        );
+
+        const toggledValue = !definition.defaultValue;
+        runtime.state.messages.length = 0;
+        checkbox.checked = toggledValue;
+        checkbox.dispatchEvent({ type: 'change' });
+
+        assert.strictEqual(
+            runtime.window.localStorage.getItem(definition.storageKey),
+            toggledValue ? 'true' : 'false',
+            definition.key + ' toggle must persist to its registered storageKey'
+        );
+
+        const broadcasts = runtime.state.messages.filter(function (message) {
+            return message && message.type === 'WebOS.featureOverrides';
+        });
+        assert.strictEqual(
+            broadcasts.length,
+            1,
+            definition.key + ' toggle must broadcast WebOS.featureOverrides'
+        );
+        assert.strictEqual(
+            broadcasts[0].data[definition.key],
+            toggledValue,
+            definition.key + ' broadcast payload must reflect the toggled value'
         );
     }
 
-    // One loop, not six near-identical blocks.
+    // Confirming libbitsub from a fetched script bundle must hide the legacy
+    // PGS settings group.
+    const script = doc.createElement('script');
+    script.src = 'https://server.example/web/htmlVideoPlayer.chunk.js';
+    doc.head.appendChild(script);
+    const xhr = runtime.state.xhrRequests.find(function (req) {
+        return String(req.url).indexOf('htmlVideoPlayer') !== -1;
+    });
+    assert.ok(xhr, 'htmlVideoPlayer script must be fetched for inspection');
+    xhr.respond(200, 'console.debug("[libbitsub] pgs", e);');
+    runtime.clock.tick(500);
+
     assert.strictEqual(
-        source.split('checkbox.getAttribute(' + String.fromCharCode(39) + 'data-webos-init').length - 1,
+        rootSection.querySelector('.webos-settings-group-pgs'),
+        null,
+        'legacy PGS settings group must be removed once libbitsub is detected'
+    );
+
+    // One loop creates and wires all registered boolean checkboxes.
+    const source = fs.readFileSync(path.join(root, 'frontend', 'js', 'webOS.js'), 'utf8');
+    assert.strictEqual(
+        source.split('checkbox.getAttribute(\'data-webos-init').length - 1,
         1,
         'checkbox wiring must happen in exactly one place (the sliders keep their own)'
     );

@@ -182,3 +182,10 @@ const payload = registry.createOverridePayload({
 });
 assert.deepStrictEqual(Object.keys(payload).sort(), keys);
 assert.strictEqual(payload.unrelated, undefined);
+
+assert.strictEqual(registry.parseStoredBoolean('1', false), true);
+assert.strictEqual(registry.parseStoredBoolean('false', true), false);
+assert.strictEqual(registry.parseStoredBoolean('invalid', true), true);
+assert.strictEqual(registry.parseStoredNumber('0.5', 0.3, 0.05, 1), 0.5);
+assert.strictEqual(registry.parseStoredNumber('2', 0.3, 0.05, 1), 1);
+assert.strictEqual(registry.parseStoredNumber('bad', 0.3, 0.05, 1), 0.3);

@@ -188,11 +188,15 @@ function createStyle() {
 }
 
 // Selector support is intentionally limited to what the bundle uses: a
-// comma-separated list of tag names, .class, [attr] and [attr="value"].
+// comma-separated list of tag names, #id, .class, [attr] and [attr="value"].
 function matchesSimpleSelector(element, selector) {
     selector = selector.trim();
     if (!selector) {
         return false;
+    }
+
+    if (selector.charAt(0) === '#') {
+        return element.getAttribute('id') === selector.slice(1);
     }
 
     if (selector.charAt(0) === '.') {
@@ -211,8 +215,8 @@ function matchesSimpleSelector(element, selector) {
         return value === attributeMatch[2];
     }
 
-    // Tag plus optional class/attribute qualifiers, e.g. 'button.selected'.
-    const parts = selector.split(/(?=[.[])/);
+    // Tag plus optional id/class/attribute qualifiers, e.g. 'button.selected'.
+    const parts = selector.split(/(?=[#.[]])/);
     const tag = parts.shift();
     if (tag && element.tagName !== tag.toLowerCase()) {
         return false;
@@ -279,6 +283,24 @@ function createDom(clock) {
         return child;
     };
 
+    Object.defineProperty(Node.prototype, 'firstChild', {
+        get() {
+            return this.childNodes.length ? this.childNodes[0] : null;
+        }
+    });
+
+    Object.defineProperty(Node.prototype, 'nextSibling', {
+        get() {
+            if (!this.parentNode) {
+                return null;
+            }
+            const index = this.parentNode.childNodes.indexOf(this);
+            return index !== -1 && index + 1 < this.parentNode.childNodes.length
+                ? this.parentNode.childNodes[index + 1]
+                : null;
+        }
+    });
+
     function Element(tagName) {
         Node.call(this);
         this.tagName = String(tagName).toLowerCase();
@@ -313,6 +335,73 @@ function createDom(clock) {
         set(value) {
             this.childNodes.length = 0;
             this._text = value === null || value === undefined ? '' : String(value);
+        }
+    });
+
+    // Minimal fragment parser for the static markup the bundle injects into
+    // settings controls (<label>, <input ... />, <span>, <div>), so tests can
+    // exercise real DOM injection and event wiring without a browser engine.
+    Object.defineProperty(Element.prototype, 'innerHTML', {
+        get() {
+            return this._innerHTML || '';
+        },
+        set(value) {
+            const html = value === null || value === undefined ? '' : String(value);
+            this._innerHTML = html;
+            this.childNodes.length = 0;
+            this._text = '';
+
+            const voidTags = { input: true, br: true, hr: true, img: true };
+            const stack = [this];
+            const tokenPattern = /<(\/)?([a-zA-Z0-9-]+)([^>]*?)(\/)?>|([^<]+)/g;
+            let match;
+            while ((match = tokenPattern.exec(html)) !== null) {
+                if (match[5] !== undefined) {
+                    const current = stack[stack.length - 1];
+                    current._text = (current._text || '') + match[5];
+                    continue;
+                }
+
+                const isClosing = !!match[1];
+                const tagName = match[2].toLowerCase();
+                const attrSource = match[3] || '';
+                const isSelfClosing = !!match[4] || !!voidTags[tagName];
+
+                if (isClosing) {
+                    while (stack.length > 1 && stack[stack.length - 1].tagName !== tagName) {
+                        stack.pop();
+                    }
+                    if (stack.length > 1) {
+                        stack.pop();
+                    }
+                    continue;
+                }
+
+                const child = new Element(tagName);
+                const attrPattern = /([a-zA-Z0-9_-]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
+                let attrMatch;
+                while ((attrMatch = attrPattern.exec(attrSource)) !== null) {
+                    const attrName = attrMatch[1];
+                    const attrValue = attrMatch[2] !== undefined
+                        ? attrMatch[2]
+                        : attrMatch[3] !== undefined
+                            ? attrMatch[3]
+                            : attrMatch[4] !== undefined
+                                ? attrMatch[4]
+                                : '';
+                    child.setAttribute(attrName, attrValue);
+                    if (attrName === 'type') {
+                        child.type = attrValue;
+                    } else if (attrName === 'value') {
+                        child.value = attrValue;
+                    }
+                }
+
+                stack[stack.length - 1].appendChild(child);
+                if (!isSelfClosing) {
+                    stack.push(child);
+                }
+            }
         }
     });
 

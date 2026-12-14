@@ -56,20 +56,12 @@
     // tests/unit/featureRegistry.test.js asserts they match.
     var booleanDefinitions = [
         {
-            key: 'playbackDiagnosticsEnabled',
-            storageKey: 'webos_playback_diagnostics_overlay',
+            key: 'lpcmAudioCopyEnabled',
+            storageKey: 'webos_lpcm_audio_copy',
             defaultValue: false,
-            title: 'webOS: Playback diagnostics overlay',
-            description: 'Shows rAF, video-frame callback, video quality, and timing data on top of playback.',
-            group: 'diagnostics'
-        },
-        {
-            key: 'disableAssRenderAhead',
-            storageKey: 'webos_disable_ass_render_ahead',
-            defaultValue: true,
-            title: 'webOS: Disable ASS render-ahead',
-            description: 'Disables Jellyfin/libass-wasm one-shot prerender cache on webOS. This avoids cached ASS animation frames being replayed out of sync. Restart playback after changing.',
-            group: 'ass'
+            title: 'webOS: Allow LPCM/PCM audio copy',
+            description: 'Experimental. Adds Blu-ray/DVD LPCM and common PCM codecs to video direct-play audio codec lists. Enable only when ARC/eARC and the receiver can handle multichannel PCM. Restart playback after changing.',
+            group: 'audio'
         },
         {
             key: 'assTimeSyncFixEnabled',
@@ -77,6 +69,14 @@
             defaultValue: true,
             title: 'webOS: Fix ASS time rollback',
             description: 'Clamps small backward video-time samples sent to libass on webOS. Takes effect immediately for new worker messages; restart playback if unsure.',
+            group: 'ass'
+        },
+        {
+            key: 'disableAssRenderAhead',
+            storageKey: 'webos_disable_ass_render_ahead',
+            defaultValue: true,
+            title: 'webOS: Disable ASS render-ahead',
+            description: 'Disables Jellyfin/libass-wasm one-shot prerender cache on webOS. This avoids cached ASS animation frames being replayed out of sync. Restart playback after changing.',
             group: 'ass'
         },
         {
@@ -96,12 +96,12 @@
             group: 'pgs'
         },
         {
-            key: 'lpcmAudioCopyEnabled',
-            storageKey: 'webos_lpcm_audio_copy',
+            key: 'playbackDiagnosticsEnabled',
+            storageKey: 'webos_playback_diagnostics_overlay',
             defaultValue: false,
-            title: 'webOS: Allow LPCM/PCM audio copy',
-            description: 'Experimental. Adds Blu-ray/DVD LPCM and common PCM codecs to video direct-play audio codec lists. Enable only when ARC/eARC and the receiver can handle multichannel PCM. Restart playback after changing.',
-            group: 'audio'
+            title: 'webOS: Playback diagnostics overlay',
+            description: 'Shows rAF, video-frame callback, video quality, and timing data on top of playback.',
+            group: 'diagnostics'
         }
     ];
 
@@ -134,6 +134,9 @@
     var numberDefinitionMap = toMap(numberDefinitions);
 
     var api = {
+        parseStoredBoolean: parseStoredBoolean,
+        parseStoredNumber: parseStoredNumber,
+
         getBooleanDefinitions: function () {
             return booleanDefinitions.slice(0);
         },
