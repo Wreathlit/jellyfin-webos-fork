@@ -62,21 +62,30 @@ body.webos-hdr-ui-dim .videoSecondarySubtitlesInner {
     opacity: var(--webos-hdr-subtitle-opacity, 0.62);
 }
 
-/* PGS/image subtitle renderers commonly draw into canvas/img overlays. */
+/* PGS/VobSub image subtitle renderers draw into canvas/img overlays. */
 body.webos-hdr-ui-dim .videoPlayerContainer canvas[class*="pgs"],
 body.webos-hdr-ui-dim .videoPlayerContainer [class*="pgs"] canvas,
 body.webos-hdr-ui-dim .videoPlayerContainer canvas[class*="libpgs"],
 body.webos-hdr-ui-dim .videoPlayerContainer [class*="libpgs"] canvas,
 body.webos-hdr-ui-dim .videoPlayerContainer [class*="libpgs"] img,
+body.webos-hdr-ui-dim .videoPlayerContainer canvas[class*="bitsub"],
+body.webos-hdr-ui-dim .videoPlayerContainer [class*="bitsub"] canvas,
 body.webos-hdr-ui-dim .videoPlayerContainer [class*="subtitle"] canvas,
 body.webos-hdr-ui-dim .videoPlayerContainer [class*="subtitle"] img {
     filter: brightness(var(--webos-hdr-pgs-brightness, 0.5));
     opacity: var(--webos-hdr-subtitle-opacity, 0.62);
 }
 
-/* Last-resort: plain canvas/img nodes without identifiable PGS/subtitle class names. */
-body.webos-hdr-ui-dim .videoPlayerContainer canvas:not([class*="pgs"]):not([class*="libpgs"]):not([class*="subtitle"]):not([class*="libass"]),
-body.webos-hdr-ui-dim .videoPlayerContainer img:not([class*="pgs"]):not([class*="libpgs"]):not([class*="subtitle"]):not([class*="libass"]) {
+/* Jellyfin 12's libbitsub appends a classless <canvas> directly inside
+   .videoPlayerContainer for PGS and VobSub subtitles, so plain non-libass
+   canvases need both brightness and the shared subtitle opacity variable. */
+body.webos-hdr-ui-dim .videoPlayerContainer canvas:not([class*="pgs"]):not([class*="libpgs"]):not([class*="bitsub"]):not([class*="subtitle"]):not([class*="libass"]) {
+    filter: brightness(var(--webos-hdr-pgs-brightness, 0.5));
+    opacity: var(--webos-hdr-subtitle-opacity, 0.62);
+}
+
+/* Last-resort: plain img nodes without identifiable subtitle class names. */
+body.webos-hdr-ui-dim .videoPlayerContainer img:not([class*="pgs"]):not([class*="libpgs"]):not([class*="bitsub"]):not([class*="subtitle"]):not([class*="libass"]) {
     filter: brightness(var(--webos-hdr-pgs-brightness, 0.5));
 }
 

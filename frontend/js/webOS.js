@@ -2577,10 +2577,38 @@
             || !!currentMediaSessionItemId;
     }
 
+    function isStandaloneLibbitsubScriptUrl(src) {
+        if (!src || typeof src !== 'string') {
+            return false;
+        }
+
+        var normalizedSrc = src.toLowerCase();
+        if (normalizedSrc.indexOf('libbitsub') === -1) {
+            return false;
+        }
+
+        // Combined bundles (e.g. htmlVideoPlayer or an ASS-carrying chunk)
+        // must still be inspected so the ASS renderAhead patch can run.
+        return normalizedSrc.indexOf('libass') === -1
+            && !/(^|[\/._-])ass([\/._-]|$)/.test(normalizedSrc)
+            && normalizedSrc.indexOf('htmlvideoplayer') === -1
+            && normalizedSrc.indexOf('html-video-player') === -1
+            && normalizedSrc.indexOf('octopus') === -1;
+    }
+
     function shouldInspectExternalScriptForSubtitlePatches(src) {
         if (externalScriptPatchNoOpUrls[src]) {
             // Already fetched and inspected this exact URL in this session and
             // no patch applied. Re-inspecting only costs a second download.
+            return false;
+        }
+
+        if (pgsRendererBackend === 'libbitsub'
+            && pgsRendererBackendSource === 'text'
+            && isStandaloneLibbitsubScriptUrl(src)) {
+            // htmlVideoPlayer already confirmed libbitsub from bundle content
+            // and this fork does not rewrite libbitsub itself, so let the
+            // standalone vendor chunk load directly without an extra XHR pass.
             return false;
         }
 
@@ -4965,12 +4993,14 @@
         }
 
         // Some older/custom Jellyfin Web builds authenticate API requests with
-        // an api_key query value instead of an Authorization header. Preserve
-        // only that credential, never unrelated PlaybackInfo parameters.
-        var apiKey = getPlaybackQueryParameterValue(playbackInfoUrl, 'api_key')
-            || getPlaybackQueryParameterValue(playbackInfoUrl, 'ApiKey');
+        // an ApiKey/api_key query value instead of an Authorization header.
+        // Jellyfin 12 disables legacy `api_key` by default while still
+        // accepting `ApiKey` (accepted by Jellyfin 10.x too), so preserve only
+        // that credential under `ApiKey`.
+        var apiKey = getPlaybackQueryParameterValue(playbackInfoUrl, 'ApiKey')
+            || getPlaybackQueryParameterValue(playbackInfoUrl, 'api_key');
         if (apiKey) {
-            query.push('api_key=' + encodeURIComponent(apiKey));
+            query.push('ApiKey=' + encodeURIComponent(apiKey));
         }
         return sessionUrl + (query.length ? '?' + query.join('&') : '');
     }

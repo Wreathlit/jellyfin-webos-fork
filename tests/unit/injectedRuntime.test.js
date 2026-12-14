@@ -1134,6 +1134,94 @@ test('a prediction that contradicts the session verdict arms a new probe', async
 });
 
 
+// Jellyfin 12 disables legacy `api_key` query authentication by default while
+// keeping `ApiKey`. The /Sessions fallback probe must normalize any preserved
+// query credential to `ApiKey` so Jellyfin 12 does not reject it with 401.
+test('Sessions probe fallback preserves query auth using Jellyfin 12 ApiKey parameter', async () => {
+    const runtime = loadInjectedRuntime();
+    const transcodeSource = {
+        Id: 'src-hdr',
+        PlayMethod: 'Transcode',
+        TranscodingUrl: '/videos/item-1/master.m3u8?VideoCodec=h264&AudioCodec=aac&VideoBitrate=3000000&DeviceId=tv-12',
+        VideoRangeType: 'HDR10',
+        MediaStreams: [{ Type: 'Video', Codec: 'hevc', BitRate: 24000000, VideoRangeType: 'HDR10' }]
+    };
+
+    runtime.respondToFetch((request) => request.url.indexOf('/Sessions') !== -1 ? [{
+        DeviceId: 'tv-12',
+        NowPlayingItem: { Id: 'item-1' },
+        PlayState: { MediaSourceId: 'src-hdr', PlayMethod: 'Transcode' },
+        TranscodingInfo: { IsVideoDirect: true }
+    }] : ({ MediaSourceId: 'src-hdr', MediaSources: [transcodeSource] }));
+
+    await runtime.window.fetch(playbackInfoUrl('item-1', 'src-hdr') + '&api_key=secret-token');
+    await runtime.settle(10);
+    runtime.nativeShell.enableFullscreen();
+    await runtime.settle(1200);
+
+    const sessionCalls = runtime.state.fetchCalls.filter((call) => call.url.indexOf('/Sessions') !== -1);
+    assert.ok(sessionCalls.length >= 1, 'expected at least one /Sessions probe');
+    assert.ok(
+        sessionCalls[0].url.indexOf('ApiKey=secret-token') !== -1,
+        'probe URL must emit ApiKey= for Jellyfin 12 compatibility, got: ' + sessionCalls[0].url
+    );
+    assert.strictEqual(
+        sessionCalls[0].url.indexOf('api_key='),
+        -1,
+        'probe URL must not emit legacy api_key=, got: ' + sessionCalls[0].url
+    );
+});
+
+// Once htmlVideoPlayer's fetched bundle confirms libbitsub from text, the
+// standalone node_modules.libbitsub chunk needs neither patching nor an extra
+// XHR inspection pass on playback startup.
+test('confirmed libbitsub skips redundant XHR inspection of standalone libbitsub chunk', async () => {
+    const runtime = loadInjectedRuntime();
+    const playerScript = runtime.createElement('script');
+    playerScript.src = 'https://server.example/web/htmlVideoPlayer.abc123.chunk.js';
+    runtime.document.head.appendChild(playerScript);
+
+    const playerXhr = runtime.state.xhrRequests.find((req) => String(req.url).indexOf('htmlVideoPlayer') !== -1);
+    assert.ok(playerXhr, 'htmlVideoPlayer script must be inspected');
+    playerXhr.respond(200, 'console.debug("[libbitsub] pgs", e); var o = { renderAhead: 90 };');
+    await runtime.settle(10);
+
+    const beforeCount = runtime.state.xhrRequests.length;
+    const libbitsubScript = runtime.createElement('script');
+    libbitsubScript.src = 'https://server.example/web/node_modules.libbitsub.def456.chunk.js';
+    runtime.document.head.appendChild(libbitsubScript);
+    await runtime.settle(10);
+
+    assert.strictEqual(
+        runtime.state.xhrRequests.length,
+        beforeCount,
+        'standalone libbitsub chunk must bypass XHR inspection once libbitsub is confirmed from text'
+    );
+    assert.ok(
+        runtime.document.head.children.indexOf(libbitsubScript) !== -1,
+        'standalone libbitsub script node must be inserted directly into the DOM'
+    );
+});
+
+// Jellyfin 12's libbitsub creates a classless <canvas> inside .videoPlayerContainer.
+// Ensure webOS.css applies both brightness and the shared subtitle opacity to it.
+test('webOS.css applies HDR subtitle opacity to libbitsub classless canvas', () => {
+    const fs = require('fs');
+    const path = require('path');
+    const css = fs.readFileSync(path.join(__dirname, '..', '..', 'frontend', 'css', 'webOS.css'), 'utf8');
+    const match = /body\.webos-hdr-ui-dim\s+\.videoPlayerContainer\s+canvas:not\([^{]+\{([^}]+)\}/.exec(css);
+    assert.ok(match, 'expected a fallback rule targeting classless canvases in .videoPlayerContainer');
+    assert.ok(
+        match[1].indexOf('var(--webos-hdr-pgs-brightness') !== -1,
+        'classless subtitle canvas rule must apply brightness'
+    );
+    assert.ok(
+        match[1].indexOf('var(--webos-hdr-subtitle-opacity') !== -1,
+        'classless subtitle canvas rule must apply --webos-hdr-subtitle-opacity'
+    );
+});
+
+
 module.exports = async function runInjectedRuntimeTests() {
     for (const testCase of cases) {
         try {
