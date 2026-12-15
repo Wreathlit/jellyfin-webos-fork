@@ -137,6 +137,8 @@ ordered in `frontend/js/index.js` (`injectedScriptUrls`) and enforced by
 - `subtitles/scriptPatches.js` — ASS/PGS script transformations, including
   detection of `libbitsub` and the hook at the player's `PgsRenderer` call
   site, plus `subtitles.assTimeSync` clock-sample evaluation.
+- `subtitles/assWarmup.js` — optional offscreen ASS rendering in a gap before
+  dense effects that use WOFF2 fonts.
 - `subtitles/runtime.js` — external-script interception queue, ASS Worker
   `postMessage`/`terminate` hooks, monotonic media time clamping, `libbitsub`
   backend detection and progressive PGS rendering, and legacy `libpgs` runtime
@@ -750,6 +752,33 @@ Approach:
 Status: verified improvement. The best observed behavior came from letting
 libass run on its own clock while preventing small backward media-time samples.
 
+### ASS font warmup before dense effects
+
+On the LG G6 a 10,252,260-byte WOFF2 fallback font was already present in
+the worker's filesystem when two styles first appeared. Their initial
+render calls each took about 0.9 seconds. Blending accounted for roughly
+one millisecond per call. The same styles rendered quickly on later passes.
+
+[`assWarmup.js`](frontend/js/injected/subtitles/assWarmup.js) uses the
+SubtitlesOctopus worker protocol for real-time `wasm-blend` playback with a
+WOFF2 font. It requests the event list once after the worker signals ready.
+Only candidate gap times are retained. A candidate needs at least eight
+events active 250 ms into the next group. Two advancing clock samples must
+fall in the gap, with 4–15 seconds of lead time at the current playback rate.
+
+The worker renders one sample of the effect and immediately renders the
+current blank time again to restore libass change detection. The client
+discards both private replies before they reach the player. No subtitle
+time, frame-cache setting, font, resolution or animation is changed.
+Each candidate runs at most once per worker. The diagnostics field `warm`
+shows `armed` while waiting, `busy` while rendering, then the sample cost
+in milliseconds. `skip` means no suitable gap was found.
+
+This moves work into a blank interval. A seek directly into an effect,
+an effect without a sufficient gap, or a different font appearing later
+can still incur first-use cost. A seek during warmup can wait for the
+worker to finish the in-flight render. See the [G6 ASS warmup test](#lg-g6-ass-warmup-test).
+
 ### Subtitle renderer script interception
 
 Problem: a renderer bundle whose inspection fetch outran its timeout was
@@ -1211,6 +1240,34 @@ restarting the app. Check `worker=ready` and an early nonempty cue on each
 PGS track. Compare both the first and repeated passes through the ASS scene
 with a fresh app session. When updating Jellyfin Web, recheck the compiled
 download result assignments as well as the loader's import syntax.
+
+### LG G6 ASS warmup test
+
+On the same G6 and Web 12.4, the test scene included a blank interval
+from 21:58.000 to 22:12.420. Two styles and 21 simultaneous events were
+active 250 ms into the effect. The new client reported `warm=1915ms`
+before playback reached that effect. The renderer retained the same
+1080p canvas, font set, animations and 23.976 fps target.
+
+| Run | Worker renders in the first two seconds | Slowest render in those two seconds | Longest draw gap in the scene |
+| --- | ---: | ---: | ---: |
+| Previous build, first pass | 6 | 941.9 ms | 966 ms |
+| Warmup enabled, first pass | 48 | 38.9 ms | 99 ms |
+| Warmup enabled, seek back and replay | 49 | 33.5 ms | 82 ms |
+
+The two-second window uses the worker's subtitle timestamps starting at
+22:12.420. The last column measures consecutive canvas draws during the
+effect through 22:25.5. Worker calls and canvas draws are independent of
+the TV panel refresh count. In a separate comparison with fresh workers
+on the TV, all 15 sampled timestamps matched for image positions, dimensions,
+pixel checksums and change flags with and without warmup.
+
+To retest, open the ASS track in a new session, start during a long blank
+interval before a dense effect and watch the `warm` field. Check that the
+canvas stays blank during warmup and that the effect starts on time. Seek
+back and replay the same scene. The same worker should reuse the warmed
+fonts without another preview. Run `node tests/unit/assWarmup.test.js` for
+the timing, reply filtering and track-lifecycle cases.
 
 ### ASS and legacy libpgs diagnostics
 

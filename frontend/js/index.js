@@ -758,6 +758,7 @@ var injectedScriptUrls = [
     'js/injected/playback/hdrDecisions.js',
     'js/injected/playback/playbackInfoPatches.js',
     'js/injected/subtitles/scriptPatches.js',
+    'js/injected/subtitles/assWarmup.js',
     'js/injected/subtitles/runtime.js',
     'js/injected/ui/pointerFirstClick.js',
     'js/injected/ui/headerPin.js',

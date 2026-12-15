@@ -65,7 +65,8 @@ assertScriptBefore('js/injected/core/mediaStreams.js', 'js/injected/playback/pro
 assertScriptBefore('js/injected/playback/profilePatches.js', 'js/injected/playback/hdrDecisions.js');
 assertScriptBefore('js/injected/playback/hdrDecisions.js', 'js/injected/playback/playbackInfoPatches.js');
 assertScriptBefore('js/injected/playback/playbackInfoPatches.js', 'js/injected/subtitles/scriptPatches.js');
-assertScriptBefore('js/injected/subtitles/scriptPatches.js', 'js/injected/subtitles/runtime.js');
+assertScriptBefore('js/injected/subtitles/scriptPatches.js', 'js/injected/subtitles/assWarmup.js');
+assertScriptBefore('js/injected/subtitles/assWarmup.js', 'js/injected/subtitles/runtime.js');
 assertScriptBefore('js/injected/subtitles/runtime.js', 'js/injected/ui/pointerFirstClick.js');
 assertScriptBefore('js/injected/ui/pointerFirstClick.js', 'js/injected/ui/headerPin.js');
 assertScriptBefore('js/injected/ui/headerPin.js', 'js/injected/ui/qualityMenu.js');

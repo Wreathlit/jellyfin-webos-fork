@@ -7,6 +7,7 @@
     var cloneShallowObject = Runtime.cloneShallowObject;
     var findActiveVideo = Runtime.findActiveVideo;
     var assTimeSync = Runtime.get('subtitles.assTimeSync');
+    var assWarmup = Runtime.get('subtitles.assWarmup');
     var scriptPatches = Runtime.get('subtitles.scriptPatches');
 
     var ASS_RENDER_AHEAD_LIMIT_MIB = 0;
@@ -1217,21 +1218,15 @@
             }
             var patchedMessage = patchAssWorkerInitMessage(this, message);
             patchedMessage = patchAssWorkerVideoMessage(this, patchedMessage);
-            if (patchedMessage === message) {
-                var originalResult = originalPostMessage.apply(this, arguments);
-                if (message && typeof message === 'object' && message.target === 'destroy') {
-                    unmarkAssWorker(this);
-                    removeAssWorkerVideoStateEntry(this);
-                }
-                return originalResult;
+            var args = arguments;
+            if (patchedMessage !== message) {
+                args = Array.prototype.slice.call(arguments);
+                args[0] = patchedMessage;
             }
-
-            var args = [];
-            for (var i = 0; i < arguments.length; i++) {
-                args[i] = arguments[i];
-            }
-            args[0] = patchedMessage;
             var patchedResult = originalPostMessage.apply(this, args);
+            if (isKnownAssWorker(this)) {
+                assWarmup.observe(this, patchedMessage, originalPostMessage);
+            }
             if (patchedMessage && typeof patchedMessage === 'object' && patchedMessage.target === 'destroy') {
                 unmarkAssWorker(this);
                 removeAssWorkerVideoStateEntry(this);
@@ -1245,6 +1240,7 @@
         if (originalTerminate && !originalTerminate.__webOsAssWorkerHooked) {
             var patchedTerminate = function () {
                 if (this.__webOsLibbitsubCleanup) this.__webOsLibbitsubCleanup();
+                assWarmup.detach(this);
                 unmarkAssWorker(this);
                 removeAssWorkerVideoStateEntry(this);
                 return originalTerminate.apply(this, arguments);
@@ -1262,6 +1258,7 @@
             assWorkerVideoMessagePatchCount: assWorkerVideoMessagePatchCount,
             assWorkerVideoMessageDisplayCount: assWorkerVideoMessageDisplayCount,
             assWorkerTimeSyncClampCount: assWorkerTimeSyncClampCount,
+            assWarmup: assWarmup.status(),
             assTimeSyncFixEnabled: !!deps.getAssTimeSyncFixEnabled(),
             pgsRendererBackend: pgsRendererBackend,
             libbitsubPgsLoad: libbitsubPgsLoad,

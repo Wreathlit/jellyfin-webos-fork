@@ -245,7 +245,8 @@
             + '/' + subtitles.assWorkerVideoMessagePatchCount.toString()
             + ' msg=' + subtitles.assWorkerVideoMessageDisplayCount.toString() + '/s'
             + ' clamp=' + subtitles.assWorkerTimeSyncClampCount.toString()
-            + ' timeFix=' + (subtitles.assTimeSyncFixEnabled ? 'on' : 'off');
+            + ' timeFix=' + (subtitles.assTimeSyncFixEnabled ? 'on' : 'off')
+            + ' warm=' + subtitles.assWarmup;
     }
 
     function formatPgsInfo(subtitles) {

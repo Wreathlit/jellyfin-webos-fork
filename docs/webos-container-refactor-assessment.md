@@ -32,7 +32,8 @@ The app is already a Jellyfin Web container:
     bitrate and subtitle-delivery transforms);
   - `subtitles/scriptPatches.js` (ASS/PGS script transformations, `libbitsub`
     detection, the PGS constructor hook, and `subtitles.assTimeSync` clock
-    evaluation) and
+    evaluation), `subtitles/assWarmup.js` (ASS event timing and offscreen
+    warmup during empty intervals) and
     `subtitles/runtime.js` (script interception queue, ASS worker hooks,
     monotonic media time, `libbitsub` backend selection and progressive PGS
     rendering, and legacy `libpgs` guards/counters);
@@ -269,6 +270,10 @@ Completed migration steps:
 - `frontend/js/injected/subtitles/scriptPatches.js` owns pure ASS/PGS renderer
   script text replacement, `libbitsub` detection and player integration, and
   `subtitles.assTimeSync` clock-sample evaluation.
+- `frontend/js/injected/subtitles/assWarmup.js` selects blank intervals
+  before dense events, sends private render requests to the ASS worker
+  and consumes only its own offscreen results. It uses the existing worker
+  interception and drops its state on track replacement or termination.
 - `frontend/js/injected/subtitles/runtime.js` owns script interception queueing,
   ASS worker interception, monotonic media time clamping, `libbitsub` backend
   latching and progressive PGS startup, and legacy `libpgs` runtime guards/counters.

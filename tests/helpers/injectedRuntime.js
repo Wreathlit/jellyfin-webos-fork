@@ -28,6 +28,7 @@ const BUNDLE_FILES = [
     'frontend/js/injected/playback/hdrDecisions.js',
     'frontend/js/injected/playback/playbackInfoPatches.js',
     'frontend/js/injected/subtitles/scriptPatches.js',
+    'frontend/js/injected/subtitles/assWarmup.js',
     'frontend/js/injected/subtitles/runtime.js',
     'frontend/js/injected/ui/pointerFirstClick.js',
     'frontend/js/injected/ui/headerPin.js',
