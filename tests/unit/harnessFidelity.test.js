@@ -149,15 +149,20 @@ const root = path.resolve(__dirname, '..', '..');
     probeButton.className = 'selected';
     const probeInput = doc.createElement('input');
     probeInput.setAttribute('id', 'probeFlag');
-    probeInput.setAttribute('type', 'checkbox');
+    probeInput.setAttribute('TYPE', 'checkbox');
     probeInput.setAttribute('data-a', '1');
     probeInput.setAttribute('data-b', '2');
     probeInput.setAttribute('data-url', 'a.b');
+    probeInput.setAttribute('data-list', 'a,b');
+    probeInput.setAttribute('data-label', 'a b');
+    probeInput.setAttribute('data-empty', '');
+    probeInput.setAttribute('data-word', 'FOO');
     probeInput.setAttribute('tabindex', '0');
     probeInput.className = 'probe-flag extra-flag';
     const probeHidden = doc.createElement('input');
     probeHidden.setAttribute('type', 'hidden');
     probeHidden.setAttribute('tabindex', '-1');
+    const probePlainSpan = doc.createElement('span');
     const probeContainer = doc.createElement('div');
     probeContainer.className = 'videoPlayerContainer';
     const probeJassubWrap = doc.createElement('div');
@@ -165,15 +170,31 @@ const root = path.resolve(__dirname, '..', '..');
     const probeCanvas = doc.createElement('canvas');
     probeJassubWrap.appendChild(probeCanvas);
     probeContainer.appendChild(probeJassubWrap);
+    const probeOutsideJassub = doc.createElement('div');
+    probeOutsideJassub.className = 'JASSUB';
+    const probeOutsideCanvas = doc.createElement('canvas');
+    probeOutsideJassub.appendChild(probeOutsideCanvas);
     doc.body.appendChild(probeLink);
     doc.body.appendChild(probeButton);
     doc.body.appendChild(probeInput);
     doc.body.appendChild(probeHidden);
+    doc.body.appendChild(probePlainSpan);
+    doc.body.appendChild(probeOutsideJassub);
     doc.body.appendChild(probeContainer);
 
     assert.strictEqual(doc.querySelector('a[href]'), probeLink, 'compound tag[attr] selector must match');
     assert.strictEqual(doc.querySelector('a[href="#details"]'), probeLink, 'attribute value containing # must not break splitting');
     assert.strictEqual(doc.querySelector('[data-url="a.b"]'), probeInput, 'attribute value containing . must not break splitting');
+    assert.strictEqual(doc.querySelector('[data-list="a,b"]'), probeInput, 'attribute value containing , must not split selector list');
+    assert.strictEqual(doc.querySelector('[data-label=\'a b\']'), probeInput, 'single-quoted attribute value with space must match');
+    assert.strictEqual(doc.querySelector('[data-empty=""]'), probeInput, 'empty attribute value must match');
+    assert.strictEqual(doc.querySelector('[ data-word = "foo"i ]'), probeInput, 'spaced/tight i-flag attribute selector must match');
+    assert.strictEqual(probeInput.matches('[data-word="FOO" s]'), true, 'explicit s flag must match case-sensitively');
+    assert.strictEqual(probeInput.matches('[data-word="foo" s]'), false, 'explicit s flag must reject wrong case');
+    assert.strictEqual(probeInput.matches('[data-word*=""]'), false, 'empty *= substring must return false per CSS spec');
+    assert.strictEqual(probeInput.matches('[TABINDEX]'), true, 'HTML attribute names must match case-insensitively');
+    assert.strictEqual(probePlainSpan.matches('[class]'), false, 'classless element must not match [class]');
+    assert.strictEqual(probeInput.hasAttribute('class'), true, 'className assignment must reflect to class attribute');
     assert.strictEqual(doc.querySelector('button.selected'), probeButton, 'compound tag.class selector must match');
     assert.strictEqual(
         doc.querySelector('input#probeFlag.probe-flag[type="checkbox"]'),
@@ -211,9 +232,37 @@ const root = path.resolve(__dirname, '..', '..');
         ':not([type="hidden"]) must exclude hidden inputs'
     );
     assert.strictEqual(
+        probeHidden.matches('input:not([type="hidden"], [type="submit"])'),
+        false,
+        'comma list inside :not(...) must exclude matching hidden inputs'
+    );
+    assert.strictEqual(
+        probeHidden.matches('[tabindex]:not([tabindex="-1"])'),
+        false,
+        '[tabindex]:not([tabindex="-1"]) must reject tabindex="-1"'
+    );
+    assert.strictEqual(
+        probeCanvas.matches(':not(.videoPlayerContainer .JASSUB canvas)'),
+        false,
+        'descendant selector inside :not(...) must match and negate accurately'
+    );
+    assert.strictEqual(probePlainSpan.matches(':not()'), false, 'empty :not() must fail to match');
+    assert.strictEqual(probeHidden.matches('input:not([type="hidden"]))'), false, 'malformed extra ) in :not(...) must fail to match');
+    assert.strictEqual(probePlainSpan.matches(':not(:disabled)'), false, 'unsupported pseudo inside :not(...) must fail to match');
+    assert.strictEqual(
         doc.querySelector('[tabindex]:not([tabindex="-1"])'),
         probeInput,
         '[tabindex]:not([tabindex="-1"]) must match focusable tabindex'
+    );
+    assert.strictEqual(
+        probeJassubWrap.matches('[class*="jassub"]'),
+        false,
+        'case-sensitive [class*="jassub"] must not match uppercase JASSUB'
+    );
+    assert.strictEqual(
+        probeOutsideCanvas.matches('.videoPlayerContainer [class*="jassub" i] canvas'),
+        false,
+        'descendant combinator must reject canvas outside .videoPlayerContainer'
     );
     assert.strictEqual(
         doc.querySelector('.videoPlayerContainer [class*="jassub" i] canvas'),
@@ -283,14 +332,33 @@ const root = path.resolve(__dirname, '..', '..');
     const rootSection = doc.querySelector('.webos-settings-section-root');
     assert.ok(rootSection, 'playback settings injection must mount .webos-settings-section-root');
 
-    // Verify both HDR sliders render, update CSS custom properties on input,
-    // and persist to localStorage on change/blur.
+    // Verify both HDR sliders render with expected DOM structure/attributes,
+    // update CSS custom properties on input, and persist to localStorage.
+    const dimContainer = rootSection.querySelector('.webos-hdr-ui-dim-control');
     const dimSlider = rootSection.querySelector('.webosHdrUiDimSlider');
     const dimValue = rootSection.querySelector('.webos-hdr-ui-dim-value');
+    const opacityContainer = rootSection.querySelector('.webos-hdr-subtitle-opacity-control');
     const opacitySlider = rootSection.querySelector('.webosHdrSubtitleOpacitySlider');
     const opacityValue = rootSection.querySelector('.webos-hdr-subtitle-opacity-value');
-    assert.ok(dimSlider && dimValue, 'HDR UI brightness slider and readout must be injected');
-    assert.ok(opacitySlider && opacityValue, 'HDR subtitle opacity slider and readout must be injected');
+    assert.ok(dimContainer && dimSlider && dimValue, 'HDR UI brightness slider and readout must be injected');
+    assert.ok(opacityContainer && opacitySlider && opacityValue, 'HDR subtitle opacity slider and readout must be injected');
+
+    const hdrDimDef = registry.getNumberDefinition('hdrUiDimBrightness');
+    const hdrOpacityDef = registry.getNumberDefinition('hdrSubtitleOpacity');
+    assert.strictEqual(dimContainer.querySelector('.webos-hdr-ui-dim-header span').textContent, hdrDimDef.title);
+    assert.strictEqual(dimContainer.querySelector('.checkboxFieldDescription').textContent, hdrDimDef.description);
+    assert.ok(dimContainer.querySelector('.webos-hdr-ui-dim-slider-wrap input.webosHdrUiDimSlider'));
+    assert.strictEqual(dimSlider.getAttribute('type'), 'range');
+    assert.strictEqual(dimSlider.getAttribute('min'), '5');
+    assert.strictEqual(dimSlider.getAttribute('max'), '100');
+    assert.strictEqual(dimSlider.getAttribute('step'), '1');
+
+    assert.strictEqual(opacityContainer.querySelector('.webos-hdr-ui-dim-header span').textContent, hdrOpacityDef.title);
+    assert.strictEqual(opacityContainer.querySelector('.checkboxFieldDescription').textContent, hdrOpacityDef.description);
+    assert.ok(opacityContainer.querySelector('.webos-hdr-ui-dim-slider-wrap input.webosHdrSubtitleOpacitySlider'));
+    assert.strictEqual(opacitySlider.getAttribute('min'), '25');
+    assert.strictEqual(opacitySlider.getAttribute('max'), '100');
+    assert.strictEqual(opacitySlider.getAttribute('step'), '1');
 
     dimSlider.value = '45';
     dimSlider.dispatchEvent({ type: 'input' });
@@ -327,7 +395,7 @@ const root = path.resolve(__dirname, '..', '..');
 
         const controlContainers = groupEl.querySelectorAll('.webos-settings-control');
         const matched = controlContainers.find(function (container) {
-            const labelSpan = container.querySelector('span');
+            const labelSpan = container.querySelector('.webos-settings-control-title');
             return labelSpan && labelSpan.textContent === definition.title;
         });
         assert.ok(matched, definition.key + ' must render a checkbox container using its registry title');
@@ -341,6 +409,8 @@ const root = path.resolve(__dirname, '..', '..');
 
         const checkbox = matched.querySelector('input');
         assert.ok(checkbox, definition.key + ' must render an input checkbox');
+        assert.strictEqual(checkbox.getAttribute('is'), 'emby-checkbox', definition.key + ' must keep is="emby-checkbox"');
+        assert.strictEqual(checkbox.getAttribute('type'), 'checkbox', definition.key + ' must keep type="checkbox"');
         assert.strictEqual(
             checkbox.checked,
             definition.defaultValue,
@@ -403,4 +473,112 @@ const root = path.resolve(__dirname, '..', '..');
         1,
         'checkbox wiring must happen in exactly one place (the sliders keep their own)'
     );
+}
+
+// Verify settingsInjection assigns feature copy via textContent (escaping
+// HTML metacharacters), converges without burning retries on unknown groups,
+// and preserves CHECKBOX_GROUP_SPECS visual order when legacy PGS reappears.
+{
+    const runtime = loadInjectedRuntime();
+    const doc = runtime.window.document;
+    const settingsInjection = runtime.window.__JellyfinWebOSPatchRuntime.get('ui.settingsInjection');
+
+    let showLegacyPgs = false;
+    let htmlTitle = 'Title <b>&</b> <codec>';
+    let htmlDesc = 'Desc <img src=x> <= 1';
+    let featureValue = false;
+    let ensurePassCount = 0;
+
+    // Drain initial bundle startup timers (route recheck, initial header pin rAF)
+    // before measuring settingsInjection retry convergence.
+    runtime.clock.tick(1000);
+
+    const settingsPage = doc.createElement('div');
+    const anchor1 = doc.createElement('div');
+    anchor1.className = 'checkboxContainer fldEnableDts';
+    const anchor2 = doc.createElement('div');
+    anchor2.className = 'checkboxContainer';
+    const anchor3 = doc.createElement('div');
+    anchor3.className = 'selectContainer';
+    settingsPage.appendChild(anchor1);
+    settingsPage.appendChild(anchor2);
+    settingsPage.appendChild(anchor3);
+    doc.body.appendChild(settingsPage);
+
+    settingsInjection.init({
+        forEachBooleanFeature: function (cb) {
+            cb(
+                { key: 'htmlSafety', group: 'audio', title: htmlTitle, description: htmlDesc },
+                { checkboxClass: 'chkHtmlSafety', get: function () { return featureValue; } }
+            );
+            cb(
+                { key: 'unknownGroupFeature', group: 'unregistered-group', title: 'Ignored', description: 'Ignored' },
+                { checkboxClass: 'chkUnknownGroup', get: function () { return false; } }
+            );
+            cb(
+                { key: 'pgsProbe', group: 'pgs', title: 'PGS probe', description: 'PGS desc' },
+                { checkboxClass: 'chkPgsProbe', get: function () { return true; } }
+            );
+        },
+        applyBooleanFeature: function () {},
+        shouldShowLegacyPgsFeatures: function () { return showLegacyPgs; },
+        patchNativeVideoQualitySelects: function () { ensurePassCount++; },
+        hdrSliders: [
+            {
+                definition: { title: htmlTitle, description: htmlDesc },
+                controlClass: 'webos-hdr-ui-dim-control',
+                sliderClass: 'webosHdrSafetySlider',
+                valueClass: 'webos-hdr-safety-value',
+                minPercent: 5,
+                maxPercent: 100,
+                getPercent: function () { return 50; },
+                getDisplayText: function () { return '50%'; },
+                setValue: function () {},
+                scheduleSave: function () {},
+                flushSave: function () {}
+            }
+        ]
+    });
+
+    settingsInjection.scheduleEnsureControls(true, 0);
+    runtime.clock.tick(10);
+
+    const rootSection = doc.querySelector('.webos-settings-section-root');
+    assert.ok(rootSection, 'settings root must mount');
+    const checkboxTitle = rootSection.querySelector('.webos-settings-control-title');
+    const checkboxDesc = rootSection.querySelector('.webos-settings-control .checkboxFieldDescription');
+    assert.strictEqual(checkboxTitle.textContent, htmlTitle, 'checkbox title must preserve HTML metacharacters as literal text');
+    assert.strictEqual(checkboxTitle.children.length, 0, 'checkbox title must not parse HTML tags');
+    assert.strictEqual(checkboxDesc.textContent, htmlDesc, 'checkbox description must preserve HTML metacharacters as literal text');
+    assert.strictEqual(checkboxDesc.children.length, 0, 'checkbox description must not parse HTML tags');
+
+    const sliderTitle = rootSection.querySelector('.webos-hdr-ui-dim-header span');
+    const sliderDesc = rootSection.querySelector('.webos-hdr-ui-dim-control .checkboxFieldDescription');
+    assert.strictEqual(sliderTitle.textContent, htmlTitle, 'slider title must preserve HTML metacharacters as literal text');
+    assert.strictEqual(sliderTitle.children.length, 0, 'slider title must not parse HTML tags');
+    assert.strictEqual(sliderDesc.textContent, htmlDesc, 'slider description must preserve HTML metacharacters as literal text');
+    assert.strictEqual(sliderDesc.children.length, 0, 'slider description must not parse HTML tags');
+
+    // Unknown group must not keep retry timers armed once active controls are ready.
+    assert.strictEqual(ensurePassCount, 1, 'initial ensure must run exactly once');
+    runtime.clock.tick(6000);
+    assert.strictEqual(
+        ensurePassCount,
+        1,
+        'runScheduledEnsure must converge immediately without retries when an unregistered feature group exists'
+    );
+
+    // Re-enabling legacy PGS after initial render must restore .webos-settings-group-pgs
+    // in spec order (between ass and diagnostics, not appended after diagnostics).
+    showLegacyPgs = true;
+    settingsInjection.scheduleEnsureControls(true, 0);
+    runtime.clock.tick(250);
+    const groupClasses = rootSection.children
+        .filter(function (el) { return el.classList.contains('webos-settings-group'); })
+        .map(function (el) { return el.className; });
+    const assIdx = groupClasses.findIndex(function (c) { return c.indexOf('webos-settings-group-ass') !== -1; });
+    const pgsIdx = groupClasses.findIndex(function (c) { return c.indexOf('webos-settings-group-pgs') !== -1; });
+    const diagIdx = groupClasses.findIndex(function (c) { return c.indexOf('webos-settings-group-diagnostics') !== -1; });
+    assert.ok(assIdx !== -1 && pgsIdx === assIdx + 1 && diagIdx === pgsIdx + 1,
+        're-inserted PGS group must stay ordered between ASS and diagnostics, got: ' + JSON.stringify(groupClasses));
 }

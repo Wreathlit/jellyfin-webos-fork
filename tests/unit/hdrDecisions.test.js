@@ -534,7 +534,10 @@ assert.strictEqual(hdr.isPlaybackVideoCopiedOrDirect('unknown'), false);
         'codec-specific hevc-rotation=0|180 must block 90-degree HEVC even when generic Rotation=90'
     );
 
-    // Equivalent rotation angles (360 === 0, -90 === 270) normalize cleanly.
+    // Mirror Jellyfin 12.4 EncodingHelper.CanStreamCopyVideo() strictly:
+    // rotation != 0 && !requestedRotations.Contains(rotation.ToString(), Ordinal).
+    // Non-canonical angles (360, -90 vs 270) and trailing-junk query tokens
+    // must NOT optimistically predict 'copy'.
     const fullTurnSource = {
         PlayMethod: 'Transcode',
         TranscodingUrl: '/videos/1/master.m3u8?VideoCodec=hevc&hevc-rotation=180',
@@ -544,11 +547,11 @@ assert.strictEqual(hdr.isPlaybackVideoCopiedOrDirect('unknown'), false);
     };
     assert.strictEqual(
         hdr.getPlaybackVideoDeliveryFromMediaSource(fullTurnSource),
-        'copy',
-        'rotation 360 normalizes to 0 and must not block stream copy'
+        'transcode',
+        'non-zero rotation 360 absent from requested rotations must stay conservative (transcode)'
     );
 
-    const negativeAngleSource = {
+    const negativeMismatchSource = {
         PlayMethod: 'Transcode',
         TranscodingUrl: '/videos/1/master.m3u8?VideoCodec=hevc&hevc-rotation=270',
         MediaStreams: [
@@ -556,8 +559,34 @@ assert.strictEqual(hdr.isPlaybackVideoCopiedOrDirect('unknown'), false);
         ]
     };
     assert.strictEqual(
-        hdr.getPlaybackVideoDeliveryFromMediaSource(negativeAngleSource),
+        hdr.getPlaybackVideoDeliveryFromMediaSource(negativeMismatchSource),
+        'transcode',
+        'rotation -90 absent verbatim from hevc-rotation=270 must stay conservative (transcode)'
+    );
+
+    const negativeExactMatchSource = {
+        PlayMethod: 'Transcode',
+        TranscodingUrl: '/videos/1/master.m3u8?VideoCodec=hevc&hevc-rotation=-90|90',
+        MediaStreams: [
+            { Type: 'Video', Codec: 'hevc', Rotation: -90 }
+        ]
+    };
+    assert.strictEqual(
+        hdr.getPlaybackVideoDeliveryFromMediaSource(negativeExactMatchSource),
         'copy',
-        'rotation -90 normalizes to 270 and must match hevc-rotation=270'
+        'rotation -90 listed verbatim in hevc-rotation=-90|90 remains eligible for stream copy'
+    );
+
+    const trailingJunkQuerySource = {
+        PlayMethod: 'Transcode',
+        TranscodingUrl: '/videos/1/master.m3u8?VideoCodec=hevc&hevc-rotation=90deg|90abc',
+        MediaStreams: [
+            { Type: 'Video', Codec: 'hevc', Rotation: 90 }
+        ]
+    };
+    assert.strictEqual(
+        hdr.getPlaybackVideoDeliveryFromMediaSource(trailingJunkQuerySource),
+        'transcode',
+        'malformed trailing-junk tokens like 90deg/90abc must not match Rotation 90'
     );
 }

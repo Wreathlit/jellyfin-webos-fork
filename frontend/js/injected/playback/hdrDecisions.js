@@ -790,18 +790,28 @@
         return true;
     }
 
-    function normalizeRotationAngle(value) {
-        var parsed = parseFinitePlaybackNumber(value);
-        if (parsed === null) {
+    function parseStrictSignedInteger(value) {
+        if (typeof value === 'number') {
+            return isFinite(value) && Math.floor(value) === value ? (value === 0 ? 0 : value) : null;
+        }
+        if (typeof value !== 'string') {
             return null;
         }
-        var normalized = ((parsed % 360) + 360) % 360;
-        return normalized === 0 ? 0 : normalized;
+        var trimmed = value.replace(/^\s+|\s+$/g, '');
+        if (!/^[+-]?\d+$/.test(trimmed)) {
+            return null;
+        }
+        var parsed = parseInt(trimmed, 10);
+        return isFinite(parsed) ? (parsed === 0 ? 0 : parsed) : null;
     }
 
     // Mirrors Jellyfin 12's EncodingHelper.CanStreamCopyVideo() rotation gate:
-    // a non-zero source rotation not listed in <codec>-rotation / Rotation
-    // forces a video encode rather than stream copy.
+    //   var rotation = state.VideoStream?.Rotation ?? 0;
+    //   if (rotation != 0 && !requestedRotations.Contains(rotation.ToString(InvariantCulture), Ordinal))
+    //       return false;
+    // Do not normalize modulo 360 or accept prefix-parsed strings: the server
+    // compares the raw integer string verbatim, so predicting 'copy' when the
+    // server encodes would skip burned-in subtitle de-duplication.
     function isVideoRotationBlockedByRequest(videoStream, sourceVideoCodec, url) {
         var requestedRotations = parseNormalizedDelimitedList(
             getCodecOptionQueryValue(url, sourceVideoCodec, 'rotation'),
@@ -811,18 +821,12 @@
             return false;
         }
 
-        var sourceRotation = normalizeRotationAngle(getFirstObjectField(videoStream, ['Rotation', 'rotation']));
+        var sourceRotation = parseStrictSignedInteger(getFirstObjectField(videoStream, ['Rotation', 'rotation']));
         if (sourceRotation === null || sourceRotation === 0) {
             return false;
         }
 
-        for (var i = 0; i < requestedRotations.length; i++) {
-            var requestedAngle = normalizeRotationAngle(requestedRotations[i]);
-            if (requestedAngle !== null && requestedAngle === sourceRotation) {
-                return false;
-            }
-        }
-        return true;
+        return requestedRotations.indexOf(sourceRotation.toString()) === -1;
     }
 
     // streamFields are JSON property names and stay case-sensitive; requestFields

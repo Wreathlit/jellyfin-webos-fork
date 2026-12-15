@@ -1435,7 +1435,8 @@ test('pointerFirstClick activates visible buttons directly and ignores settings 
     assert.strictEqual(settingsDownPrevented, false, 'pointer events inside webOS settings root must not be intercepted');
 
     // Verify :not(...) selector paths in FOCUS_TARGET_SELECTOR: checkbox inputs
-    // activate directly, while hidden inputs and tabindex="-1" are ignored.
+    // activate directly, focusable tabindex="0" receives focus without scroll,
+    // while hidden inputs and tabindex="-1" are ignored.
     let checkboxClicks = 0;
     const checkbox = runtime.createElement('input', { attributes: { type: 'checkbox' } });
     checkbox.isConnected = true;
@@ -1464,40 +1465,78 @@ test('pointerFirstClick activates visible buttons directly and ignores settings 
     });
     assert.strictEqual(checkboxClicks, 1, 'checkbox matched via input:not([type="hidden"]) must activate directly');
 
-    const nonFocusableDiv = runtime.createElement('div', { attributes: { tabindex: '-1' } });
-    nonFocusableDiv.isConnected = true;
-    nonFocusableDiv.getClientRects = () => [{ left: 10, top: 100, right: 80, bottom: 130 }];
-    nonFocusableDiv.getBoundingClientRect = () => ({ left: 10, top: 100, right: 80, bottom: 130 });
-    doc.body.appendChild(nonFocusableDiv);
+    const hiddenInput = runtime.createElement('input', { attributes: { type: 'hidden' } });
+    hiddenInput.isConnected = true;
+    hiddenInput.getClientRects = () => [{ left: 10, top: 60, right: 40, bottom: 90 }];
+    hiddenInput.getBoundingClientRect = () => ({ left: 10, top: 60, right: 40, bottom: 90 });
+    doc.body.appendChild(hiddenInput);
     runtime.window.dispatchEvent({
         type: 'pointerdown',
-        target: nonFocusableDiv,
+        target: hiddenInput,
         pointerId: 4,
+        pointerType: 'mouse',
+        button: 0,
+        clientX: 20,
+        clientY: 75
+    });
+    assert.strictEqual(hiddenInput.focused, undefined, 'hidden input must be excluded by input:not([type="hidden"])');
+
+    const focusableDiv = runtime.createElement('div', { attributes: { tabindex: '0' } });
+    focusableDiv.isConnected = true;
+    focusableDiv.getClientRects = () => [{ left: 10, top: 100, right: 80, bottom: 130 }];
+    focusableDiv.getBoundingClientRect = () => ({ left: 10, top: 100, right: 80, bottom: 130 });
+    doc.body.appendChild(focusableDiv);
+    runtime.window.dispatchEvent({
+        type: 'pointerdown',
+        target: focusableDiv,
+        pointerId: 5,
         pointerType: 'mouse',
         button: 0,
         clientX: 30,
         clientY: 115
     });
+    assert.strictEqual(focusableDiv.focused, true, 'tabindex="0" must match [tabindex]:not([tabindex="-1"]) and receive focus');
+
+    const nonFocusableDiv = runtime.createElement('div', { attributes: { tabindex: '-1' } });
+    nonFocusableDiv.isConnected = true;
+    nonFocusableDiv.getClientRects = () => [{ left: 10, top: 140, right: 80, bottom: 170 }];
+    nonFocusableDiv.getBoundingClientRect = () => ({ left: 10, top: 140, right: 80, bottom: 170 });
+    doc.body.appendChild(nonFocusableDiv);
+    runtime.window.dispatchEvent({
+        type: 'pointerdown',
+        target: nonFocusableDiv,
+        pointerId: 6,
+        pointerType: 'mouse',
+        button: 0,
+        clientX: 30,
+        clientY: 155
+    });
     assert.strictEqual(nonFocusableDiv.focused, undefined, 'tabindex="-1" must not match [tabindex]:not([tabindex="-1"])');
 });
 
 // Diagnostics overlay must keep the ASS script line visible when libbitsub
-// hides legacy PGS counters, and detect JASSUB canvases case-insensitively.
-test('diagnostics overlay retains ASS script line on libbitsub and detects JASSUB canvas', async () => {
+// hides legacy PGS counters, and detect both JASSUB selector branches
+// independently (wrapper + unclassed canvas, and self-classed canvas) while
+// ignoring non-ASS or out-of-container canvases.
+test('diagnostics overlay retains ASS script line on libbitsub and detects JASSUB canvas branches independently', async () => {
     const runtime = loadInjectedRuntime({
         featureOverrides: { playbackDiagnosticsEnabled: true }
     });
     const doc = runtime.document;
 
     const playerContainer = runtime.createElement('div', { className: 'videoPlayerContainer' });
-    const jassubWrap = runtime.createElement('div', { className: 'JASSUB' });
-    const jassubCanvas = runtime.createElement('canvas', { className: 'JASSUB-canvas' });
-    jassubCanvas.width = 1920;
-    jassubCanvas.height = 1080;
-    jassubCanvas.getBoundingClientRect = () => ({ width: 1920, height: 1080 });
-    jassubWrap.appendChild(jassubCanvas);
-    playerContainer.appendChild(jassubWrap);
     doc.body.appendChild(playerContainer);
+
+    // Negative baseline: a plain bitmap canvas inside .videoPlayerContainer and
+    // a JASSUB canvas outside .videoPlayerContainer must report ASS canvas=none.
+    const plainCanvas = runtime.createElement('canvas');
+    plainCanvas.width = 640;
+    plainCanvas.height = 360;
+    playerContainer.appendChild(plainCanvas);
+    const outsideJassubCanvas = runtime.createElement('canvas', { className: 'JASSUB-canvas' });
+    outsideJassubCanvas.width = 1920;
+    outsideJassubCanvas.height = 1080;
+    doc.body.appendChild(outsideJassubCanvas);
 
     const playerScript = runtime.createElement('script');
     playerScript.src = 'https://server.example/web/htmlVideoPlayer.j12.chunk.js';
@@ -1511,8 +1550,8 @@ test('diagnostics overlay retains ASS script line on libbitsub and detects JASSU
     const overlay = doc.querySelector('.webos-playback-diagnostics-overlay');
     assert.ok(overlay, 'diagnostics overlay must be rendered');
     assert.ok(
-        overlay.textContent.indexOf('ASS canvas=1 1920x1080/1920x1080') !== -1,
-        'JASSUB canvas inside .videoPlayerContainer must be reported in ASS canvas=, got:\n' + overlay.textContent
+        overlay.textContent.indexOf('ASS canvas=none') !== -1,
+        'plain canvas or out-of-container JASSUB canvas must not be counted as ASS canvas, got:\n' + overlay.textContent
     );
     assert.ok(
         overlay.textContent.indexOf('ASS script patched https://server.example/web/htmlVideoPlayer.j12.chunk.js') !== -1,
@@ -1522,6 +1561,35 @@ test('diagnostics overlay retains ASS script line on libbitsub and detects JASSU
         overlay.textContent.indexOf('PGS backend=libbitsub') !== -1
             && overlay.textContent.indexOf('PGS ctr') === -1,
         'libbitsub must keep compact PGS backend line without legacy PGS counters, got:\n' + overlay.textContent
+    );
+
+    // Branch A: unclassed <canvas> inside uppercase .JASSUB wrapper.
+    const jassubWrap = runtime.createElement('div', { className: 'JASSUB' });
+    const wrappedCanvas = runtime.createElement('canvas');
+    wrappedCanvas.width = 1280;
+    wrappedCanvas.height = 720;
+    wrappedCanvas.getBoundingClientRect = () => ({ width: 1280, height: 720 });
+    jassubWrap.appendChild(wrappedCanvas);
+    playerContainer.appendChild(jassubWrap);
+
+    await runtime.settle(600);
+    assert.ok(
+        overlay.textContent.indexOf('ASS canvas=1 1280x720/1280x720') !== -1,
+        'unclassed canvas inside .JASSUB wrapper must match [class*="jassub" i] canvas, got:\n' + overlay.textContent
+    );
+
+    // Branch B: self-classed <canvas class="JASSUB-canvas"> directly inside .videoPlayerContainer.
+    playerContainer.removeChild(jassubWrap);
+    const selfClassedCanvas = runtime.createElement('canvas', { className: 'JASSUB-canvas' });
+    selfClassedCanvas.width = 1920;
+    selfClassedCanvas.height = 1080;
+    selfClassedCanvas.getBoundingClientRect = () => ({ width: 1920, height: 1080 });
+    playerContainer.appendChild(selfClassedCanvas);
+
+    await runtime.settle(600);
+    assert.ok(
+        overlay.textContent.indexOf('ASS canvas=1 1920x1080/1920x1080') !== -1,
+        'self-classed canvas.JASSUB-canvas must match canvas[class*="jassub" i], got:\n' + overlay.textContent
     );
 });
 

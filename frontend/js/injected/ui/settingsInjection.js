@@ -67,14 +67,18 @@
     function createCheckboxControlContainer(checkboxClassName, title, description) {
         var container = document.createElement('div');
         container.className = 'checkboxContainer checkboxContainer-withDescription webos-settings-control';
-        // Keep the static <input is="emby-checkbox"> markup parsed via innerHTML
+        // Keep the static <input is="emby-checkbox"> shell parsed via innerHTML
         // so customized built-in element upgrade works across Chromium 68+/webOS,
-        // then assign registry text via textContent to avoid HTML interpolation.
+        // then assign className and registry text via DOM APIs while detached.
         container.innerHTML = '<label>' +
-            '<input type="checkbox" is="emby-checkbox" class="' + checkboxClassName + '" />' +
+            '<input type="checkbox" is="emby-checkbox" />' +
             '<span class="webos-settings-control-title"></span>' +
             '</label>' +
             '<div class="fieldDescription checkboxFieldDescription"></div>';
+        var inputEl = container.querySelector('input');
+        if (inputEl) {
+            inputEl.className = checkboxClassName;
+        }
         var titleEl = container.querySelector('.webos-settings-control-title');
         if (titleEl) {
             titleEl.textContent = title;
@@ -228,7 +232,7 @@
         return root;
     }
 
-    function ensureSettingsGroup(root, groupClassName, title) {
+    function ensureSettingsGroup(root, groupClassName, title, insertBeforeNode) {
         var group = root.querySelector('.' + groupClassName);
         if (!group) {
             group = document.createElement('div');
@@ -239,15 +243,24 @@
             group.appendChild(heading);
         }
         if (group.parentNode !== root) {
-            root.appendChild(group);
+            if (insertBeforeNode && insertBeforeNode.parentNode === root) {
+                root.insertBefore(group, insertBeforeNode);
+            } else {
+                root.appendChild(group);
+            }
         }
         return group;
     }
 
     function removeLegacyPgsGroup() {
-        var group = document.querySelector('.webos-settings-group-pgs');
-        if (group && group.parentNode) {
-            group.parentNode.removeChild(group);
+        for (var i = 0; i < CHECKBOX_GROUP_SPECS.length; i++) {
+            if (!CHECKBOX_GROUP_SPECS[i].legacyPgsOnly) {
+                continue;
+            }
+            var group = document.querySelector('.' + CHECKBOX_GROUP_SPECS[i].className);
+            if (group && group.parentNode) {
+                group.parentNode.removeChild(group);
+            }
         }
     }
 
@@ -330,9 +343,23 @@
         var checkboxGroups = {};
         for (var g = 0; g < CHECKBOX_GROUP_SPECS.length; g++) {
             var groupSpec = CHECKBOX_GROUP_SPECS[g];
-            if (isCheckboxGroupActive(groupSpec.key, showLegacyPgsFeatures)) {
-                checkboxGroups[groupSpec.key] = ensureSettingsGroup(settingsRoot, groupSpec.className, groupSpec.title);
+            if (!isCheckboxGroupActive(groupSpec.key, showLegacyPgsFeatures)) {
+                continue;
             }
+            var insertBeforeGroup = null;
+            for (var nextIdx = g + 1; nextIdx < CHECKBOX_GROUP_SPECS.length; nextIdx++) {
+                var nextExisting = settingsRoot.querySelector('.' + CHECKBOX_GROUP_SPECS[nextIdx].className);
+                if (nextExisting && nextExisting.parentNode === settingsRoot) {
+                    insertBeforeGroup = nextExisting;
+                    break;
+                }
+            }
+            checkboxGroups[groupSpec.key] = ensureSettingsGroup(
+                settingsRoot,
+                groupSpec.className,
+                groupSpec.title,
+                insertBeforeGroup
+            );
         }
 
         for (var s = 0; s < deps.hdrSliders.length; s++) {
