@@ -291,7 +291,8 @@
             if (load) {
                 line += ' indexed=' + load.count
                     + ' first=' + (load.firstMs === null ? '-' : load.firstMs + 'ms')
-                    + ' done=' + (load.failed ? 'error' : load.doneMs === null ? 'loading' : load.doneMs + 'ms');
+                    + ' done=' + (load.failed ? 'error' : load.doneMs === null ? 'loading' : load.doneMs + 'ms')
+                    + ' worker=' + load.worker;
             }
             return line;
         }

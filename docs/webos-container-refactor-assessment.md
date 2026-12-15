@@ -160,23 +160,36 @@ The fix fits the existing module split.
 
 - [`scriptPatches.js`](../frontend/js/injected/subtitles/scriptPatches.js)
   recognizes the Jellyfin Web player code and wraps construction of its
-  `PgsRenderer` instance. Standalone `libbitsub` chunks retain their direct
-  loading path. VobSub and legacy `libpgs` keep independent behavior.
+  `PgsRenderer` instance. For that player, the runtime also inspects the
+  same-origin vendor chunk. A targeted rewrite drops the extra reference
+  to the complete PGS download in the range loader's last result. The
+  separate WASM glue patch recognizes the server's
+  wasm-bindgen exports and removes bare `core-js` side-effect imports.
 - [`runtime.js`](../frontend/js/injected/subtitles/runtime.js) checks the
   streaming interface and starts the existing frame loop once two timestamps
   are available. The partial lookup excludes the open-ended last cue and
   clears stale pixels after a seek beyond the index. The final index restores
   normal lookup. The loop guard handles load completion and track disposal.
+  The worker hook intercepts the shared `libbitsub` initialization handshake
+  for same-origin hashed assets. It keeps the original WASM URL, passes the
+  corrected module URL to the worker and revokes it after initialization.
+  PGS disposal releases the specific parser even before its first index.
+  Other sessions, including VobSub, can continue using the shared worker.
 - [`overlay.js`](../frontend/js/injected/diagnostics/overlay.js) reads
   `libbitsubPgsLoad` from the subtitle snapshot. The `indexed`, `first` and
   `done` fields distinguish parsing progress, the first nonempty cue and
-  index completion. The existing `sup=` field reports the subtitle request.
+  index completion. The `worker` field reports the renderer's own state.
+  The existing `sup=` field reports the subtitle request.
 
 When updating Jellyfin Web, check the player constructor and the renderer's
 `indexed` event, lookup and frame-loop lifecycle against the new build.
 [`libbitsubPgs.test.js`](../tests/unit/libbitsubPgs.test.js) exercises the
-injected hook with a simulated renderer. Repeat the device test to verify
-the actual bundle still matches and the first cue appears on screen.
+injected hook with a simulated renderer.
+[`libbitsubWorker.test.js`](../tests/unit/libbitsubWorker.test.js) covers
+module loading, URL lifetime, failure and cancellation. Repeat the
+[G6 playback-order test](../README.md#lg-g6-playback-order-test) to verify
+the actual bundle still matches, the first cue appears on screen and
+subsequent ASS animations remain responsive.
 
 ## When To Reconsider The Larger Refactor
 

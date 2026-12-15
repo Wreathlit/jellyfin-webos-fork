@@ -349,6 +349,16 @@
         return result;
     }
 
+    // The separately emitted wasm-bindgen module in Jellyfin Web 12.4
+    // contains bare polyfill imports. A module worker has no webpack
+    // resolver. Keep the server's bindings and its matching WASM binary.
+    function patchLibbitsubWorkerGlue(text) {
+        if (!text || !containsAll(text, ['PgsParser', 'VobSubParser', '__wbg_init', 'core-js/modules/'])) {
+            return text;
+        }
+        return text.replace(/\bimport\s*(['"])core-js\/modules\/[\w.-]+\.js\1\s*;/g, '');
+    }
+
     function patchLibbitsubPgsPlayer(text) {
         // Wrap just the player-owned PGS instance. The standalone vendor
         // chunk, VobSub constructor and shared bitmap options stay untouched.
@@ -362,13 +372,38 @@
         });
     }
 
+    function patchLibbitsubPgsDownload(text) {
+        if (!text || !containsAll(text, ['loadPgsStreaming', 'beginPgs', 'appendPgs', 'finishPgs'])) {
+            return text;
+        }
+        // The compiled range loader retains its last { data, ... } result
+        // in the generator helper's closure. Keep the consumer's local byte
+        // view intact, but remove the redundant reference from that result.
+        // Match only PGS consumers (stream, full download and retry).
+        function release(match, result) {
+            return match + result + '.data=null,';
+        }
+        return text.replace(
+            /([\w$]+)=[\w$]+\.v,[\w$]+=\1\.data,[\w$]+=\1\.strategy,[\w$]+=\1\.rangeSupported,[\w$]+=\1\.total,(?=![\w$]+\|\|!this\.state\.sessionId|this\.emitLoadProgress\("pgs",)/g,
+            release
+        ).replace(
+            /([\w$]+)=[\w$]+\.v,([\w$]+)=\1\.data,(?=[\w$]+\.n=\d+,this\.loadPgsBuffer\(\2,!1\))/g,
+            release
+        );
+    }
+
     function patchSubtitleRendererScriptText(text, options) {
         var classification = classifyPgsRendererBackend(text, options && options.url);
         var pgsBackend = classification.backend;
         var ass = patchAssRendererScriptText(text, options);
-        var pgs = pgsBackend === PGS_BACKEND_LIBBITSUB
-            ? createPgsPatchResult(patchLibbitsubPgsPlayer(ass.text))
-            : patchPgsRendererScriptText(ass.text, options);
+        var pgs;
+        if (pgsBackend === PGS_BACKEND_LIBBITSUB) {
+            var player = patchLibbitsubPgsPlayer(ass.text);
+            pgs = createPgsPatchResult(patchLibbitsubPgsDownload(player));
+            pgs.progressivePlayer = player !== ass.text;
+        } else {
+            pgs = patchPgsRendererScriptText(ass.text, options);
+        }
 
         return {
             text: pgs.text,
@@ -403,6 +438,7 @@
         buildPgsForceMainThreadModeReplacement: buildPgsForceMainThreadModeReplacement,
         patchAssRendererScriptText: patchAssRendererScriptText,
         patchPgsRendererScriptText: patchPgsRendererScriptText,
+        patchLibbitsubWorkerGlue: patchLibbitsubWorkerGlue,
         patchSubtitleRendererScriptText: patchSubtitleRendererScriptText
     });
 })(window);

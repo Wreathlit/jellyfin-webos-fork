@@ -830,8 +830,8 @@ even when the TV already has the relevant cues.
 The fix runs automatically for compatible PGS renderers.
 
 1. [`patchLibbitsubPgsPlayer()`](frontend/js/injected/subtitles/scriptPatches.js)
-   wraps the player's `new libbitsub.PgsRenderer(options)` call. The standalone vendor
-   chunk and the shared bitmap subtitle options stay unchanged.
+   wraps the player's `new libbitsub.PgsRenderer(options)` call without
+   changing the shared bitmap subtitle options.
 2. [`enableProgressivePgsLoad()`](frontend/js/injected/subtitles/runtime.js)
    checks the instance's streaming interface. On a partial `indexed` event
    with at least two timestamps, it starts the existing render loop. The
@@ -847,6 +847,39 @@ The fix preserves VobSub, server delivery, burn-in settings and the legacy
 `libpgs` workarounds. An uncached MKV may still need time for server-side
 extraction. Resuming far into a movie can also require more chunks before
 the index covers the playback position.
+
+### ASS animation stalls after large PGS tracks
+
+On the G6, Jellyfin Web 12.4's `libbitsub` worker failed to import its
+WASM bindings because the emitted JavaScript included bare imports such
+as `core-js/modules/es.symbol.js`. The fallback parser grew the page's WASM
+memory to about 66 MiB. Even with a working worker, the compiled range
+loader held a second allocation on the page. Its generator helper retained
+the last download result, including the complete SUP byte array. After
+switching back to complex ASS, the page spent much of the animation in
+garbage collection. The ASS clock correction can handle backward time
+samples but cannot schedule a draw during a long pause.
+
+[`patchLibbitsubPgsDownload()`](frontend/js/injected/subtitles/scriptPatches.js)
+clears the download result's `data` reference once the PGS consumer has
+copied it to a local variable. The consumer still has the bytes it needs
+for loading and progress reporting. The patch targets the streaming,
+full-buffer and retry paths of the recognized bundle. It leaves VobSub
+downloads and the public fetch API alone.
+
+The client intercepts the shared worker's initialization only after script
+content confirms `libbitsub`. For the matching same-origin, hashed JS and
+WASM assets, it fetches the JS without redirects and removes bare `core-js`
+side-effect imports from recognized bindings. The worker imports the
+temporary module and uses the original WASM URL. The client revokes the
+module URL on reply, worker error or termination. A timeout, incompatible
+response or unrecognized module leaves initialization to the original loader.
+
+PGS and VobSub share the worker. Disposing a PGS renderer releases its
+parser by session ID, including a switch after `beginPgs` but before the
+first index. The worker can reuse its allocated memory on subsequent
+tracks. This preserves progressive startup and the selected ASS resolution.
+See the [G6 playback-order test](#lg-g6-playback-order-test).
 
 ### Jellyfin 12.x compatibility
 
@@ -867,10 +900,10 @@ Approach:
 - **`/Sessions` probe credential normalization**: `buildPlaybackSessionsUrl()`
   normalizes preserved query credentials to `ApiKey=` instead of legacy
   `api_key=`, which works on both Jellyfin 10.x and 12.x.
-- **Standalone `libbitsub` chunk bypass**: once `libbitsub` is confirmed from
-  fetched bundle content (e.g. `htmlVideoPlayer`), `subtitles/runtime.js` lets
-  standalone `libbitsub` vendor chunks load directly without an extra XHR pass,
-  while still inspecting combined/ASS (`libass`/`jassub`) chunks.
+- **Standalone `libbitsub` chunks**: once bundle content confirms the backend,
+  standalone chunks load directly unless the progressive PGS player hook
+  matched and a same-origin vendor chunk needs inspection for download cleanup.
+  Combined/ASS (`libass`/`jassub`) chunks still receive inspection.
 - **Video rotation stream-copy check**: `playback/hdrDecisions.js` mirrors
   Jellyfin 12.4 `EncodingHelper.CanStreamCopyVideo()` by blocking implicit
   video-copy inference when `videoStream.Rotation` is non-zero and not allowed
@@ -930,8 +963,9 @@ progressive PGS load when available. Both timers start at renderer creation.
 | Field | Meaning |
 | --- | --- |
 | `indexed` | Number of PGS entries parsed so far, including clear events. |
-| `first` | Time to the first cue event with a nonempty composition, including any initial silence. A dash means none has arrived yet. |
+| `first` | Time to the first nonempty cue, including any initial silence and asynchronous frame preparation. A dash means none has arrived yet. |
 | `done` | Time to the final index, or `loading` while pending and `error` if the renderer reports failure. |
+| `worker` | The renderer reports `starting`, `ready` or `fallback`. A dash means there has been no worker event for this track. |
 
 ### Injected runtime startup
 
@@ -1126,6 +1160,57 @@ nonempty cue therefore preceded the final index by 25.622 seconds.
 
 Run `node tests/unit/libbitsubPgs.test.js` for the simulated player and
 renderer lifecycle checks, or `npm test` for the full suite.
+
+### LG G6 playback-order test
+
+On the same G6 and Jellyfin Web 12.4, the client with both fixes
+played two embedded PGS tracks in one session. Both reported
+`worker=ready`. Times below are relative to renderer creation. The first
+nonempty cue time includes any initial gap in the subtitle track.
+
+| Track | Index entries | First nonempty cue | Index complete | Page WASM | PGS worker WASM |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| First | 2,630 | 2.236 s | 10.151 s | 1.06 MiB | 61.06 MiB |
+| Second | 2,896 | 2.694 s | 8.121 s | 1.06 MiB | 66.44 MiB |
+
+These are linear memory capacities reported by the WASM instances.
+Releasing a parser makes its allocations reusable within the worker.
+In a separate local test with the 1.11.0 parser, synthetic 55.96 and
+56.97 MiB PGS tracks used 61.81 MiB after sequential loading with disposal
+and 121.38 MiB when both parsers remained live. Those measurements do
+not represent the TV process's resident memory.
+
+After switching from the second PGS track to ASS, the worker-only build
+still retained a 61,216,461-byte download buffer on the page. Stopping
+the idle worker had little effect. Clearing the completed result's extra
+reference in the debugger restored smooth drawing. The following measurements
+compare repeated playback of the same 1080p ASS animation from 22:12.5 to
+22:25.5. The page's CPU profile also covers the lead-in, about 27 seconds
+in total. Intervals are measured between subtitle canvas draws. Page
+animation callbacks cannot measure video frame rate.
+
+| Run | Draw intervals ≥100 ms | Draw time P95 | Page callbacks/s | GC sample time |
+| --- | ---: | ---: | ---: | ---: |
+| Fresh app, ASS only | 0 | 3.5 ms | 59.8 | 2.63 s |
+| Original fallback, one large PGS track then ASS | 61 | 140.8 ms | 20.2 | 10.54 s |
+| Worker fix, two PGS tracks then ASS | 66 | 136.7 ms | 18.2 | 10.93 s |
+| Same session, idle worker stopped | 72 | 129.4 ms | 18.2 | 10.70 s |
+| Same session, retained download released | 1 | 4.1 ms | 59.6 | 2.71 s |
+| Both fixes installed, two PGS tracks then ASS | 1 | 5.2 ms | 59.5 | 2.60 s |
+
+The final build kept the shared worker alive. After ASS playback, a page
+heap snapshot showed 1.81 MiB of ArrayBuffer backing storage, down from
+60.20 MiB in the worker-only experiment. The full SUP buffer was gone.
+During the first pass through the animation the ASS worker still took
+888 and 942 ms on two calls. This separate startup delay also occurred
+in a fresh session without PGS and disappeared on repeat playback.
+
+To retest, start the app, play two large PGS tracks sequentially through
+index completion and return to the same animated ASS scene without
+restarting the app. Check `worker=ready` and an early nonempty cue on each
+PGS track. Compare both the first and repeated passes through the ASS scene
+with a fresh app session. When updating Jellyfin Web, recheck the compiled
+download result assignments as well as the loader's import syntax.
 
 ### ASS and legacy libpgs diagnostics
 

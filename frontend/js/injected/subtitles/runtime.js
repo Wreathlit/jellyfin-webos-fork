@@ -71,6 +71,7 @@
     var pgsScriptModePatchCount = 0;
     var pgsRendererBackend = 'unknown';
     var libbitsubPgsLoad = null;
+    var inspectLibbitsubDownloads = false;
     // How the current backend was classified: 'url' (script URL hint before the
     // content was fetched) or 'text' (actual bundle content). A URL-hint-only
     // libbitsub latch may be corrected by the fetched content.
@@ -246,9 +247,24 @@
         var start = renderer.startRenderLoop;
         var find = renderer.findCurrentIndex;
         var onEvent = renderer.onEvent;
+        var dispose = renderer.dispose;
+        var workerSession = null;
         var startedAt = Date.now();
-        var load = { count: 0, firstMs: null, doneMs: null, failed: false };
+        var load = { count: 0, firstMs: null, doneMs: null, failed: false, worker: '-' };
         libbitsubPgsLoad = load;
+
+        // beginPgs allocates a parser before libbitsub 1.11 marks workerReady
+        // on the first index. Allow its own disposePgs to release just this
+        // session even if the viewer switched tracks during that interval.
+        if (typeof dispose === 'function') {
+            renderer.dispose = function () {
+                if (workerSession && this.state && this.state.sessionId === workerSession
+                    && this.state.useWorker && !this.state.workerReady) {
+                    this.state.workerReady = true;
+                }
+                return dispose.apply(this, arguments);
+            };
+        }
 
         // The normal init() call after the final chunk must not schedule a
         // second rAF chain or resurrect a track discarded during the fetch.
@@ -283,9 +299,14 @@
                         this.findCurrentIndex = find;
                         load.doneMs = Date.now() - startedAt;
                     }
-                } else if (event.type === 'cue-change' && event.cue && event.cue.compositionCount > 0
-                    && load.firstMs === null) {
-                    load.firstMs = Date.now() - startedAt;
+                } else if (event.type === 'worker-state') {
+                    load.worker = event.fallback ? 'fallback' : event.ready ? 'ready' : 'starting';
+                    if (event.enabled && event.sessionId) workerSession = event.sessionId;
+                } else if (load.firstMs === null && (event.type === 'cue-change' || event.type === 'stats')) {
+                    // An async frame can finish after the cue-change event.
+                    // libbitsub updates currentCueMetadata without re-emitting it.
+                    var cue = event.type === 'stats' ? this.currentCueMetadata : event.cue;
+                    if (cue && cue.compositionCount > 0) load.firstMs = Date.now() - startedAt;
                 } else if (event.type === 'error') {
                     load.failed = true;
                 }
@@ -444,6 +465,9 @@
         }
 
         setPgsRendererBackend(result.pgsBackend, url || 'inline script', result.pgsBackendSource);
+        if (result.pgs && result.pgs.progressivePlayer) {
+            inspectLibbitsubDownloads = true;
+        }
 
         if (result.ass && result.ass.patched) {
             assScriptPatchCount++;
@@ -642,10 +666,9 @@
         if (pgsRendererBackend === scriptPatches.PGS_BACKEND_LIBBITSUB
             && pgsRendererBackendSource === 'text'
             && isStandaloneLibbitsubScriptUrl(src)) {
-            // htmlVideoPlayer already confirmed libbitsub from bundle content
-            // and this fork does not rewrite libbitsub itself, so let the
-            // standalone vendor chunk load directly without an extra XHR pass.
-            return false;
+            // Only the recognized player needs the standalone vendor's
+            // download-result cleanup. Keep the fast path on other builds.
+            return inspectLibbitsubDownloads && isSameOriginOrRelativeScriptUrl(src);
         }
 
         if (isLikelySubtitleRendererScriptUrl(src)) {
@@ -1101,6 +1124,80 @@
         return patched;
     }
 
+    function isLibbitsubWorkerInit(message) {
+        if (!message || message.type !== 'init' || typeof message._id !== 'number'
+            || typeof message.glueUrl !== 'string' || typeof message.wasmUrl !== 'string'
+            || pgsRendererBackend !== scriptPatches.PGS_BACKEND_LIBBITSUB || pgsRendererBackendSource !== 'text'
+            || !window.fetch || !window.AbortController || !window.Blob || !window.URL || !window.URL.createObjectURL) {
+            return false;
+        }
+        try {
+            var glue = new window.URL(message.glueUrl);
+            var wasm = new window.URL(message.wasmUrl);
+            var origin = new window.URL(window.location.href).origin;
+            return /^https?:$/.test(glue.protocol) && glue.origin === origin && wasm.origin === origin
+                && /\/libbitsub\.[a-f0-9]+\.js$/i.test(glue.pathname)
+                && /\/libbitsub_bg\.[a-f0-9]+\.wasm$/i.test(wasm.pathname);
+        } catch (error) {
+            return false;
+        }
+    }
+
+    // libbitsub awaits initComplete before sending any parser messages.
+    // Intercept only that handshake, never the transferable subtitle data.
+    // The vendor owns the shared worker and releases each parser by sessionId.
+    function initLibbitsubWorker(worker, message, post) {
+        var controller = new window.AbortController();
+        var blobUrl = null;
+        var closed = false;
+        var timer = setTimeout(fallback, SCRIPT_PATCH_FETCH_TIMEOUT_MS);
+
+        function cleanup() {
+            if (closed) return;
+            closed = true;
+            clearTimeout(timer);
+            controller.abort();
+            worker.removeEventListener('message', onReply);
+            worker.removeEventListener('error', cleanup);
+            delete worker.__webOsLibbitsubCleanup;
+            if (blobUrl) window.URL.revokeObjectURL(blobUrl);
+        }
+
+        function onReply(event) {
+            if (event.data && event.data._id === message._id) cleanup();
+        }
+
+        function fallback() {
+            if (closed) return;
+            cleanup();
+            post.call(worker, message);
+        }
+
+        worker.__webOsLibbitsubCleanup = cleanup;
+        worker.addEventListener('error', cleanup);
+        worker.addEventListener('message', onReply);
+        Promise.resolve().then(function () {
+            return window.fetch(message.glueUrl, {
+                mode: 'same-origin', redirect: 'error', signal: controller.signal
+            });
+        }).then(function (response) {
+            if (!response.ok || !/^(?:application|text)\/javascript(?:\s*;|$)/i.test(response.headers.get('content-type'))) {
+                return null;
+            }
+            return response.text();
+        }).then(function (source) {
+            if (closed) return;
+            var patched = scriptPatches.patchLibbitsubWorkerGlue(source);
+            if (patched === source) return fallback();
+
+            blobUrl = window.URL.createObjectURL(new window.Blob([patched], { type: 'text/javascript' }));
+            var init = cloneShallowObject(message);
+            init.glueUrl = blobUrl;
+            clearTimeout(timer);
+            post.call(worker, init);
+        }).catch(fallback);
+    }
+
     function initWorkerInterception() {
         if (assRendererInterceptionInitialized || !window.Worker || !window.Worker.prototype || !window.Worker.prototype.postMessage) {
             return;
@@ -1115,6 +1212,9 @@
 
         var patchedPostMessage = function () {
             var message = arguments.length ? arguments[0] : null;
+            if (isLibbitsubWorkerInit(message)) {
+                return initLibbitsubWorker(this, message, originalPostMessage);
+            }
             var patchedMessage = patchAssWorkerInitMessage(this, message);
             patchedMessage = patchAssWorkerVideoMessage(this, patchedMessage);
             if (patchedMessage === message) {
@@ -1144,6 +1244,7 @@
 
         if (originalTerminate && !originalTerminate.__webOsAssWorkerHooked) {
             var patchedTerminate = function () {
+                if (this.__webOsLibbitsubCleanup) this.__webOsLibbitsubCleanup();
                 unmarkAssWorker(this);
                 removeAssWorkerVideoStateEntry(this);
                 return originalTerminate.apply(this, arguments);

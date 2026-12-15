@@ -57,6 +57,41 @@ class Renderer {
 
 {
     const runtime = player();
+    const script = runtime.createElement('script');
+    script.src = 'https://server.example/web/node_modules.libbitsub.123abc.chunk.js';
+    runtime.document.head.appendChild(script);
+    const xhr = runtime.state.xhrRequests[1];
+    assert.ok(xhr, 'the 12.4 player needs the vendor download path inspected too');
+    // A transpiled generator retains its last result in a module closure.
+    // Keep that reference alive across disposal as it was on the TV.
+    const source = 'var formats=["beginPgs","appendPgs","finishPgs","loadPgsStreaming"];'
+        + 'function load(e){var a,s,o,u,c,r=true;if(a=e.v,s=a.data,o=a.strategy,u=a.rangeSupported,c=a.total,!r||!this.state.sessionId)return;'
+        + 'return [s.byteLength,o,u,c]}'
+        + 'function retry(e){var h,p;return h=e.v,p=h.data,e.n=17,this.loadPgsBuffer(p,!1)}'
+        + 'function regular(e){var t,r,n,i,a;return t=e.v,r=t.data,n=t.strategy,i=t.rangeSupported,a=t.total,this.emitLoadProgress("pgs",{loaded:r.byteLength})}'
+        + 'function vobsub(e){var t,r,n,i,a;return t=e.v,r=t.data,n=t.strategy,i=t.rangeSupported,a=t.total,this.emitLoadProgress("vobsub",{loaded:r.byteLength})}';
+    xhr.respond(200, source);
+    const inline = runtime.document.head.children.find(node => node.text && node.text.includes('function retry'));
+    vm.runInContext(inline ? inline.text : source, runtime.context);
+    const bytes = new Uint8Array([8, 9]);
+    const result = () => ({ data: bytes, strategy: 'range-chunks', rangeSupported: true, total: 2 });
+    const receiver = { state: { sessionId: 'new' }, loadPgsBuffer: p => p, emitLoadProgress: (_, p) => p.loaded };
+    const last = result();
+    assert.deepStrictEqual(Array.from(runtime.context.load.call(receiver, { v: last })), [2, 'range-chunks', true, 2]);
+    assert.notStrictEqual(last.data, bytes, 'completed PGS download must not keep the full SUP buffer alive');
+    const fallback = result();
+    assert.strictEqual(runtime.context.retry.call(receiver, { v: fallback }), bytes);
+    assert.notStrictEqual(fallback.data, bytes);
+    const normal = result();
+    assert.strictEqual(runtime.context.regular.call(receiver, { v: normal }), 2);
+    assert.notStrictEqual(normal.data, bytes);
+    const vob = result();
+    assert.strictEqual(runtime.context.vobsub.call(receiver, { v: vob }), 2);
+    assert.strictEqual(vob.data, bytes);
+}
+
+{
+    const runtime = player();
     const pgs = runtime.context.renderPgs({ PgsRenderer: Renderer }, {});
     assert.ok(pgs instanceof Renderer);
     pgs.applyPgsIndexState([], true);
@@ -112,4 +147,47 @@ class Renderer {
     const other = runtime.context.renderPgs({ PgsRenderer: OtherRenderer }, {});
     assert.strictEqual(other.startRenderLoop, OtherRenderer.prototype.startRenderLoop);
     assert.strictEqual(other.findCurrentIndex, OtherRenderer.prototype.findCurrentIndex);
+}
+
+{
+    const runtime = player();
+    const released = [];
+    class WorkerRenderer extends Renderer {
+        begin(id) {
+            this.state = { useWorker: true, workerReady: false, sessionId: id };
+            this.onEvent({ type: 'worker-state', enabled: true, ready: false, sessionId: id });
+        }
+        dispose() {
+            // 1.11 creates the worker parser before the first feed but only
+            // frees it in dispose() if workerReady has since become true.
+            if (this.state.useWorker && this.state.workerReady) released.push(this.state.sessionId);
+            this.state.sessionId = null;
+            super.dispose();
+        }
+    }
+    const open = () => runtime.context.renderPgs({ PgsRenderer: WorkerRenderer }, {});
+    const first = open();
+    first.begin('first');
+    first.dispose();
+    assert.deepStrictEqual(released, ['first'], 'switching before the first index must free the partial parser');
+    const next = open();
+    next.begin('next');
+    next.applyPgsIndexState([1, 3], true);
+    next.state.workerReady = true;
+    next.onEvent({ type: 'worker-state', enabled: true, ready: true, sessionId: 'next' });
+    next.onEvent({ type: 'cue-change', cue: { index: 0, compositionCount: 0 } });
+    runtime.clock.tick(150);
+    // libbitsub deduplicates cue-change for the completed frame of the same cue.
+    next.currentCueMetadata = { index: 0, compositionCount: 1 };
+    next.onEvent({ type: 'stats' });
+    runtime.clock.tick(600);
+    const overlay = runtime.document.querySelector('.webos-playback-diagnostics-overlay');
+    assert.match(overlay.textContent, /first=150ms done=loading worker=ready/);
+    next.dispose();
+    assert.deepStrictEqual(released, ['first', 'next']);
+
+    const fallback = open();
+    fallback.onEvent({ type: 'worker-state', enabled: false, ready: false, fallback: true });
+    runtime.clock.tick(600);
+    assert.match(overlay.textContent, /worker=fallback/);
 }
