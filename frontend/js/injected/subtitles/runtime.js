@@ -73,6 +73,7 @@
     var pgsRendererBackend = 'unknown';
     var libbitsubPgsLoad = null;
     var inspectLibbitsubDownloads = false;
+    var libbitsubInitCleanups = new WeakMap();
     // How the current backend was classified: 'url' (script URL hint before the
     // content was fetched) or 'text' (actual bundle content). A URL-hint-only
     // libbitsub latch may be corrected by the fetched content.
@@ -254,13 +255,28 @@
         var load = { count: 0, firstMs: null, doneMs: null, failed: false, worker: '-' };
         libbitsubPgsLoad = load;
 
-        // beginPgs allocates a parser before libbitsub 1.11 marks workerReady
-        // on the first index. Allow its own disposePgs to release just this
-        // session even if the viewer switched tracks during that interval.
+        // init() awaits WASM and a timer before mounting and loading. Range
+        // retries and prefetches can also resume after a track switch.
+        function guardAfterDispose(name) {
+            var original = renderer[name];
+            if (typeof original !== 'function') return;
+            renderer[name] = function () {
+                if (!this.disposed) return original.apply(this, arguments);
+            };
+        }
+        guardAfterDispose('createCanvas');
+        guardAfterDispose('loadSubtitles');
+        guardAfterDispose('loadPgsBuffer');
+        guardAfterDispose('renderAtIndex');
+
+        // beginPgs allocates before workerReady, and a range failure clears
+        // useWorker without freeing that parser. Re-enable the vendor's
+        // disposePgs path only for a session we saw this renderer start.
         if (typeof dispose === 'function') {
             renderer.dispose = function () {
-                if (workerSession && this.state && this.state.sessionId === workerSession
-                    && this.state.useWorker && !this.state.workerReady) {
+                if (this.disposed) return;
+                if (workerSession && this.state && this.state.sessionId === workerSession) {
+                    this.state.useWorker = true;
                     this.state.workerReady = true;
                 }
                 return dispose.apply(this, arguments);
@@ -1125,29 +1141,36 @@
         return patched;
     }
 
-    function isLibbitsubWorkerInit(message) {
+    function getLibbitsubWorkerAssets(message) {
         if (!message || message.type !== 'init' || typeof message._id !== 'number'
             || typeof message.glueUrl !== 'string' || typeof message.wasmUrl !== 'string'
             || pgsRendererBackend !== scriptPatches.PGS_BACKEND_LIBBITSUB || pgsRendererBackendSource !== 'text'
             || !window.fetch || !window.AbortController || !window.Blob || !window.URL || !window.URL.createObjectURL) {
-            return false;
+            return null;
         }
         try {
-            var glue = new window.URL(message.glueUrl);
-            var wasm = new window.URL(message.wasmUrl);
+            var base = window.document.baseURI || window.location.href;
+            var glue = new window.URL(message.glueUrl, base);
+            var wasm = new window.URL(message.wasmUrl, base);
             var origin = new window.URL(window.location.href).origin;
-            return /^https?:$/.test(glue.protocol) && glue.origin === origin && wasm.origin === origin
+            if (/^https?:$/.test(glue.protocol) && wasm.protocol === glue.protocol
+                && glue.origin === origin && wasm.origin === origin
                 && /\/libbitsub\.[a-f0-9]+\.js$/i.test(glue.pathname)
-                && /\/libbitsub_bg\.[a-f0-9]+\.wasm$/i.test(wasm.pathname);
+                && /\/libbitsub_bg\.[a-f0-9]+\.wasm$/i.test(wasm.pathname)) {
+                return { glueUrl: glue.href, wasmUrl: wasm.href };
+            }
         } catch (error) {
-            return false;
+            // Leave invalid URLs to the original loader.
         }
+        return null;
     }
 
     // libbitsub awaits initComplete before sending any parser messages.
     // Intercept only that handshake, never the transferable subtitle data.
     // The vendor owns the shared worker and releases each parser by sessionId.
-    function initLibbitsubWorker(worker, message, post) {
+    function initLibbitsubWorker(worker, message, post, assets) {
+        var previous = libbitsubInitCleanups.get(worker);
+        if (previous) previous();
         var controller = new window.AbortController();
         var blobUrl = null;
         var closed = false;
@@ -1160,7 +1183,7 @@
             controller.abort();
             worker.removeEventListener('message', onReply);
             worker.removeEventListener('error', cleanup);
-            delete worker.__webOsLibbitsubCleanup;
+            if (libbitsubInitCleanups.get(worker) === cleanup) libbitsubInitCleanups.delete(worker);
             if (blobUrl) window.URL.revokeObjectURL(blobUrl);
         }
 
@@ -1174,15 +1197,16 @@
             post.call(worker, message);
         }
 
-        worker.__webOsLibbitsubCleanup = cleanup;
+        libbitsubInitCleanups.set(worker, cleanup);
         worker.addEventListener('error', cleanup);
         worker.addEventListener('message', onReply);
         Promise.resolve().then(function () {
-            return window.fetch(message.glueUrl, {
+            if (closed) return null;
+            return window.fetch(assets.glueUrl, {
                 mode: 'same-origin', redirect: 'error', signal: controller.signal
             });
         }).then(function (response) {
-            if (!response.ok || !/^(?:application|text)\/javascript(?:\s*;|$)/i.test(response.headers.get('content-type'))) {
+            if (closed || !response.ok || !/^(?:application|text)\/javascript(?:\s*;|$)/i.test(response.headers.get('content-type'))) {
                 return null;
             }
             return response.text();
@@ -1194,7 +1218,11 @@
             blobUrl = window.URL.createObjectURL(new window.Blob([patched], { type: 'text/javascript' }));
             var init = cloneShallowObject(message);
             init.glueUrl = blobUrl;
+            init.wasmUrl = assets.wasmUrl;
             clearTimeout(timer);
+            // Match libbitsub's import timeout. After posting, cleanup must
+            // never replay an init that may have succeeded in the worker.
+            timer = setTimeout(cleanup, 30000);
             post.call(worker, init);
         }).catch(fallback);
     }
@@ -1213,8 +1241,9 @@
 
         var patchedPostMessage = function () {
             var message = arguments.length ? arguments[0] : null;
-            if (isLibbitsubWorkerInit(message)) {
-                return initLibbitsubWorker(this, message, originalPostMessage);
+            var assets = getLibbitsubWorkerAssets(message);
+            if (assets) {
+                return initLibbitsubWorker(this, message, originalPostMessage, assets);
             }
             var patchedMessage = patchAssWorkerInitMessage(this, message);
             patchedMessage = patchAssWorkerVideoMessage(this, patchedMessage);
@@ -1225,7 +1254,9 @@
             }
             var patchedResult = originalPostMessage.apply(this, args);
             if (isKnownAssWorker(this)) {
-                assWarmup.observe(this, patchedMessage, originalPostMessage);
+                // A time-sync prediction may advance even when the source
+                // clock is stalled. Only real playback can authorize warmup.
+                assWarmup.observe(this, message, originalPostMessage);
             }
             if (patchedMessage && typeof patchedMessage === 'object' && patchedMessage.target === 'destroy') {
                 unmarkAssWorker(this);
@@ -1239,7 +1270,8 @@
 
         if (originalTerminate && !originalTerminate.__webOsAssWorkerHooked) {
             var patchedTerminate = function () {
-                if (this.__webOsLibbitsubCleanup) this.__webOsLibbitsubCleanup();
+                var cleanup = libbitsubInitCleanups.get(this);
+                if (cleanup) cleanup();
                 assWarmup.detach(this);
                 unmarkAssWorker(this);
                 removeAssWorkerVideoStateEntry(this);

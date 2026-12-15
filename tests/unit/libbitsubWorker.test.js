@@ -21,17 +21,30 @@ function setup(respond) {
     runtime.document.head.appendChild(script);
     runtime.state.xhrRequests[0].respond(200, 'console.debug("[libbitsub] pgs", event);');
     const blobs = new Map();
+    let nextId = 0;
     window.URL = class extends URL {
-        static createObjectURL(blob) { blobs.set('blob:local', blob); return 'blob:local'; }
+        static createObjectURL(blob) {
+            const url = 'blob:local-' + ++nextId;
+            blobs.set(url, blob);
+            return url;
+        }
         static revokeObjectURL(url) { blobs.delete(url); }
     };
     window.Blob = Blob;
     window.AbortController = AbortController;
     const requests = [];
-    window.fetch = (url, opts) => {
-        requests.push([url, opts]);
-        return respond ? respond(url, opts) : Promise.resolve(js(broken));
-    };
+    if (respond) {
+        window.fetch = (url, opts) => {
+            requests.push([url, opts]);
+            return respond(url, opts);
+        };
+    } else {
+        // Exercise the complete webOS.js fetch wrapper on the real success path.
+        runtime.respondToFetch(({ url, init }) => {
+            requests.push([url, init]);
+            return { bodyText: broken, contentType: 'application/javascript' };
+        });
+    }
     const worker = new window.Worker('blob:vendor');
     const events = new EventTarget();
     worker.addEventListener = events.addEventListener.bind(events);
@@ -50,13 +63,15 @@ module.exports = async () => {
         await flushPromises();
         assert.equal(worker.posted.length, 1);
         const [sent] = worker.posted;
-        assert.equal(sent.glueUrl, 'blob:local', 'a broken module cannot be imported by the standalone worker');
+        assert.equal(sent.glueUrl, 'blob:local-1', 'a broken module cannot be imported by the standalone worker');
         assert.equal(sent.wasmUrl, init.wasmUrl);
         assert.equal(sent._id, init._id);
         assert.equal(await blobs.get(sent.glueUrl).text(), bindings);
         assert.equal(requests.length, 1);
         assert.equal(requests[0][0], init.glueUrl);
         assert.equal(requests[0][1].redirect, 'error');
+        assert.equal(requests[0][1].mode, 'same-origin');
+        assert.equal(requests[0][1].signal.aborted, false);
         events.dispatchEvent(new MessageEvent('message', { data: { _id: 1 } }));
         assert.equal(blobs.size, 1);
         events.dispatchEvent(new MessageEvent('message', { data: { type: 'initComplete', _id: 7 } }));
@@ -69,6 +84,8 @@ module.exports = async () => {
         const { worker, requests } = setup();
         const others = [
             { ...init, glueUrl: 'https://cdn.example/libbitsub.aabbccdd.js' },
+            { ...init, glueUrl: '//cdn.example/libbitsub.aabbccdd.js' },
+            { ...init, wasmUrl: '//cdn.example/libbitsub_bg.aabbccdd.wasm' },
             { ...init, wasmUrl: 'https://cdn.example/libbitsub_bg.aabbccdd.wasm' },
             { ...init, glueUrl: base + 'other.js' },
             { ...init, type: 'other' }
@@ -76,6 +93,49 @@ module.exports = async () => {
         for (const message of others) worker.postMessage(message);
         assert.deepEqual(worker.posted, others);
         assert.equal(requests.length, 0);
+    }
+    {
+        const { worker, blobs, flushPromises, requests, document } = setup();
+        document.baseURI = 'https://server.example/proxy/web/';
+        worker.postMessage({ ...init, glueUrl: './libbitsub.aabb.js', wasmUrl: '/proxy/web/libbitsub_bg.bbcc.wasm' });
+        await flushPromises();
+        assert.equal(requests[0]?.[0], 'https://server.example/proxy/web/libbitsub.aabb.js');
+        assert.ok(blobs.has(worker.posted[0].glueUrl));
+        assert.equal(worker.posted[0].wasmUrl, 'https://server.example/proxy/web/libbitsub_bg.bbcc.wasm',
+            'the blob worker needs an absolute WASM URL');
+    }
+    {
+        const { worker, blobs, flushPromises, events } = setup();
+        worker.postMessage(init);
+        await flushPromises();
+        worker.postMessage({ ...init, _id: 8 });
+        await flushPromises();
+        assert.deepEqual([...blobs.keys()], [worker.posted[1].glueUrl], 'a retry must release the old URL');
+        events.dispatchEvent(new MessageEvent('message', { data: { type: 'initComplete', _id: 7 } }));
+        worker.terminate();
+        assert.equal(blobs.size, 0, 'a stale reply cannot disconnect cleanup of the retry');
+    }
+    {
+        let finish;
+        let count = 0;
+        const { worker, requests, flushPromises } = setup(() => ++count === 1
+            ? new Promise(resolve => { finish = resolve; }) : Promise.resolve(js(broken)));
+        worker.postMessage(init);
+        await flushPromises();
+        worker.postMessage({ ...init, _id: 8 });
+        await flushPromises();
+        assert.ok(requests[0][1].signal.aborted, 'cancel a download superseded on the same worker');
+        finish(js(broken));
+        await flushPromises();
+        assert.deepEqual(worker.posted.map(msg => msg._id), [8]);
+    }
+    {
+        const { worker, blobs, flushPromises, clock } = setup();
+        worker.postMessage(init);
+        await flushPromises();
+        clock.tick(31000);
+        assert.equal(blobs.size, 0, 'revoke the URL even if a posted init never replies');
+        assert.equal(worker.posted.length, 1, 'do not send a second init on import timeout');
     }
     for (const respond of [
         async () => js(bindings),

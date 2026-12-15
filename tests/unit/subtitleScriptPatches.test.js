@@ -124,6 +124,21 @@ assert(patches, 'subtitles.scriptPatches should register');
 }
 
 {
+    const prefix = 'function renderPgs(){console.debug("[libbitsub] pgs");return new lib.PgsRenderer';
+    const changed = prefix + '({video:video})}';
+    const unknown = patches.patchSubtitleRendererScriptText(changed);
+    assert.strictEqual(unknown.text, changed, 'keep unknown constructor signatures unchanged');
+    assert.strictEqual(unknown.pgs.progressivePlayer, false);
+    assert.ok(unknown.pgs.missing.includes('libbitsub PgsRenderer constructor'));
+    const supported = patches.patchSubtitleRendererScriptText(prefix + '(options)}');
+    assert.strictEqual(supported.pgs.patched, true);
+    assert.strictEqual(supported.pgs.missing.length, 0);
+    const repeated = patches.patchSubtitleRendererScriptText(supported.text);
+    assert.strictEqual(repeated.text, supported.text);
+    assert.strictEqual(repeated.pgs.missing.length, 0, 'skip already patched players without a warning');
+}
+
+{
     const source = 'var opts={renderAhead:90.0};var opts2={renderAhead:90};';
     const result = patches.patchAssRendererScriptText(source);
 

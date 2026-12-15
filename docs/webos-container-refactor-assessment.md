@@ -164,7 +164,8 @@ The fix fits the existing module split.
   `PgsRenderer` instance. For that player, the runtime also inspects the
   same-origin vendor chunk. A targeted rewrite drops the extra reference
   to the complete PGS download in the range loader's last result. The
-  separate WASM glue patch recognizes the server's
+  loader checks for disposal after awaiting the shared worker, before it
+  sends `beginPgs`. The separate WASM glue patch recognizes the server's
   wasm-bindgen exports and removes bare `core-js` side-effect imports.
 - [`runtime.js`](../frontend/js/injected/subtitles/runtime.js) checks the
   streaming interface and starts the existing frame loop once two timestamps
@@ -172,9 +173,12 @@ The fix fits the existing module split.
   clears stale pixels after a seek beyond the index. The final index restores
   normal lookup. The loop guard handles load completion and track disposal.
   The worker hook intercepts the shared `libbitsub` initialization handshake
-  for same-origin hashed assets. It keeps the original WASM URL, passes the
-  corrected module URL to the worker and revokes it after initialization.
-  PGS disposal releases the specific parser even before its first index.
+  for same-origin hashed assets. It resolves the WASM URL against the
+  document base, passes the corrected module URL to the worker and revokes
+  it on completion, cancellation or timeout.
+  PGS disposal releases the specific parser even before its first index
+  or after a range failure sends the retry to the main thread. Deferred
+  setup, retry parsing and prefetch steps skip disposed renderers.
   Other sessions, including VobSub, can continue using the shared worker.
 - [`overlay.js`](../frontend/js/injected/diagnostics/overlay.js) reads
   `libbitsubPgsLoad` from the subtitle snapshot. The `indexed`, `first` and
@@ -272,8 +276,11 @@ Completed migration steps:
   `subtitles.assTimeSync` clock-sample evaluation.
 - `frontend/js/injected/subtitles/assWarmup.js` selects blank intervals
   before dense events, sends private render requests to the ASS worker
-  and consumes only its own offscreen results. It uses the existing worker
-  interception and drops its state on track replacement or termination.
+  and consumes only its own offscreen results. It checks the original
+  timestamps before clock correction and the video's playback state.
+  A probe disables warmup if the player would receive private frames
+  before the capture listener. Track replacement stops scheduling and
+  drains queued replies. Termination removes the listener immediately.
 - `frontend/js/injected/subtitles/runtime.js` owns script interception queueing,
   ASS worker interception, monotonic media time clamping, `libbitsub` backend
   latching and progressive PGS startup, and legacy `libpgs` runtime guards/counters.

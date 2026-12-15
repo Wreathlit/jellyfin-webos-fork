@@ -92,6 +92,36 @@ class Renderer {
 
 {
     const runtime = player();
+    const script = runtime.createElement('script');
+    script.src = 'https://server.example/web/node_modules.libbitsub.123abc.chunk.js';
+    runtime.document.head.appendChild(script);
+    const source = 'var methods=["loadPgsStreaming","appendPgs","finishPgs"];'
+        + 'function resume(ctx,send){switch(ctx.n){case 2:return this.emitWorkerState(!0,!1,this.state.sessionId),'
+        + 'ctx.n=3,send({type:"beginPgs",sessionId:this.state.sessionId});case 3:return ctx.a(2)}}'
+        + 'function fallback(ctx,Parser){switch(ctx.n){case 0:return ctx.n=1,this.yieldToMain();'
+        + 'case 1:this.pgsParser=new Parser();case 2:return ctx.a(2)}}';
+    runtime.state.xhrRequests[1].respond(200, source);
+    const inline = runtime.document.head.children.find(node => node.text && node.text.includes('function resume'));
+    vm.runInContext(inline ? inline.text : source, runtime.context);
+    const calls = [];
+    const renderer = { state: { sessionId: null }, disposed: true, emitWorkerState() { calls.push('starting'); } };
+    const resume = () => runtime.context.resume.call(renderer, { n: 2, a: op => calls.push(op) },
+        msg => calls.push(msg.type, msg.sessionId));
+    resume();
+    assert.deepStrictEqual(calls, [2], 'finish the suspended loader if the track was closed during worker init');
+    const fallback = () => runtime.context.fallback.call(renderer, { n: 1, a: op => calls.push(op) },
+        class { constructor() { calls.push('main'); } });
+    fallback();
+    assert.deepStrictEqual(calls, [2, 2], 'worker init failure must not allocate a parser after disposal');
+    renderer.disposed = false;
+    renderer.state.sessionId = 'active';
+    resume();
+    fallback();
+    assert.deepStrictEqual(calls, [2, 2, 'starting', 'beginPgs', 'active', 'main', 2]);
+}
+
+{
+    const runtime = player();
     const pgs = runtime.context.renderPgs({ PgsRenderer: Renderer }, {});
     assert.ok(pgs instanceof Renderer);
     pgs.applyPgsIndexState([], true);
@@ -187,7 +217,48 @@ class Renderer {
     assert.deepStrictEqual(released, ['first', 'next']);
 
     const fallback = open();
+    fallback.begin('interrupted');
+    fallback.state.useWorker = false; // libbitsub switches before the full-buffer retry
     fallback.onEvent({ type: 'worker-state', enabled: false, ready: false, fallback: true });
     runtime.clock.tick(600);
     assert.match(overlay.textContent, /worker=fallback/);
+    fallback.dispose();
+    fallback.dispose();
+    assert.deepStrictEqual(released, ['first', 'next', 'interrupted'],
+        'a failed stream still owns a worker parser until disposal, even after switching to main-thread loading');
+
+    const unavailable = open();
+    unavailable.state = { useWorker: false, workerReady: false, sessionId: 'no-worker' };
+    unavailable.onEvent({ type: 'worker-state', enabled: false, fallback: true, sessionId: 'no-worker' });
+    unavailable.dispose();
+    assert.deepStrictEqual(released, ['first', 'next', 'interrupted'], 'never release an unstarted session');
+}
+
+{
+    const runtime = player();
+    const calls = [];
+    class DeferredRenderer extends Renderer {
+        createCanvas() { calls.push('canvas'); }
+        loadSubtitles() { calls.push('download'); }
+        loadPgsBuffer() { calls.push('retry'); }
+        renderAtIndex() { calls.push('prefetch'); }
+    }
+    const open = () => runtime.context.renderPgs({ PgsRenderer: DeferredRenderer }, {});
+    const early = open();
+    early.dispose();
+    // init() resumes after initWasm() and again after a timer. libbitsub
+    // normally calls both steps even when the viewer already left the track.
+    early.createCanvas();
+    early.loadSubtitles();
+    assert.deepStrictEqual(calls, [], 'discarded tracks must not remount a canvas or start downloading');
+
+    const active = open();
+    active.createCanvas();
+    active.loadSubtitles();
+    active.renderAtIndex(0);
+    active.dispose();
+    active.loadPgsBuffer(new Uint8Array([1]), false);
+    active.renderAtIndex(1);
+    assert.deepStrictEqual(calls, ['canvas', 'download', 'prefetch'],
+        'a late retry or prefetch must not restart parsing on the discarded track');
 }

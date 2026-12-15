@@ -359,13 +359,14 @@
         return text.replace(/\bimport\s*(['"])core-js\/modules\/[\w.-]+\.js\1\s*;/g, '');
     }
 
+    function isLibbitsubPgsPlayer(text) {
+        return !!text && containsAll(text, ['[libbitsub] pgs', 'renderPgs', '.PgsRenderer'])
+            && text.indexOf('WebOSPgsRendererOptions.enableProgressiveLoad') === -1;
+    }
+
     function patchLibbitsubPgsPlayer(text) {
         // Wrap just the player-owned PGS instance. The standalone vendor
         // chunk, VobSub constructor and shared bitmap options stay untouched.
-        if (!text || !containsAll(text, ['[libbitsub] pgs', 'renderPgs', '.PgsRenderer'])
-            || text.indexOf('WebOSPgsRendererOptions.enableProgressiveLoad') !== -1) {
-            return text;
-        }
         return text.replace(/\bnew\s+[\w$]+\.PgsRenderer\(\s*[\w$]+\s*\)/g, function (constructor) {
             return '(window.WebOSPgsRendererOptions&&window.WebOSPgsRendererOptions.enableProgressiveLoad'
                 + '||function(r){return r})(' + constructor + ')';
@@ -376,6 +377,21 @@
         if (!text || !containsAll(text, ['loadPgsStreaming', 'beginPgs', 'appendPgs', 'finishPgs'])) {
             return text;
         }
+        // 1.11 awaits the shared worker after assigning a session ID. A
+        // track switch clears the ID. The main-thread fallback also yields
+        // before allocating its parser. Exit via the loader's normal return
+        // if disposal happened at either suspension point.
+        function checkDisposed(match, context) {
+            return text.indexOf('return ' + context + '.a(2)') === -1
+                ? match : match + 'if(this.disposed)return ' + context + '.a(2);';
+        }
+        text = text.replace(
+            /case \d+:(?=return this\.emitWorkerState\(!0,!1,this\.state\.sessionId\),([\w$]+)\.n=\d+,[\w$]+\(\{type:"beginPgs",sessionId:this\.state\.sessionId\}\))/g,
+            checkDisposed
+        ).replace(
+            /return ([\w$]+)\.n=\d+,this\.yieldToMain\(\);case \d+:(?=(?:return )?this\.pgsParser=new [\w$]+\()/g,
+            checkDisposed
+        );
         // The compiled range loader retains its last { data, ... } result
         // in the generator helper's closure. Keep the consumer's local byte
         // view intact, but remove the redundant reference from that result.
@@ -398,9 +414,12 @@
         var ass = patchAssRendererScriptText(text, options);
         var pgs;
         if (pgsBackend === PGS_BACKEND_LIBBITSUB) {
-            var player = patchLibbitsubPgsPlayer(ass.text);
+            var expectedPlayer = isLibbitsubPgsPlayer(ass.text);
+            var player = expectedPlayer ? patchLibbitsubPgsPlayer(ass.text) : ass.text;
             pgs = createPgsPatchResult(patchLibbitsubPgsDownload(player));
+            pgs.patched = pgs.text !== ass.text;
             pgs.progressivePlayer = player !== ass.text;
+            if (expectedPlayer && !pgs.progressivePlayer) pgs.missing.push('libbitsub PgsRenderer constructor');
         } else {
             pgs = patchPgsRendererScriptText(ass.text, options);
         }

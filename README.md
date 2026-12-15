@@ -761,14 +761,22 @@ one millisecond per call. The same styles rendered quickly on later passes.
 
 [`assWarmup.js`](frontend/js/injected/subtitles/assWarmup.js) uses the
 SubtitlesOctopus worker protocol for real-time `wasm-blend` playback with a
-WOFF2 font. It requests the event list once after the worker signals ready.
+WOFF2 font. A local event probe checks whether a capture listener can
+intercept replies before the player's existing listener. If the probe
+fails, the player keeps its normal rendering path without warmup.
+The client requests the event list once after the worker signals ready.
 Only candidate gap times are retained. A candidate needs at least eight
-events active 250 ms into the next group. Two advancing clock samples must
-fall in the gap, with 4–15 seconds of lead time at the current playback rate.
+events active 250 ms into the next group. Two advancing media timestamps
+must fall in the gap, with 4–15 seconds of lead time at the current playback
+rate. The check uses timestamps before ASS clock correction so a repeated
+sample during a stall cannot trigger a preview. Pausing, seeking or reaching
+the end of the video resets the sample pair.
 
 The worker renders one sample of the effect and immediately renders the
 current blank time again to restore libass change detection. The client
-discards both private replies before they reach the player. No subtitle
+discards its event list and both private frames before they reach the player.
+Changing tracks stops new previews immediately. The listener stays active
+until the remaining private replies arrive or the worker terminates. No subtitle
 time, frame-cache setting, font, resolution or animation is changed.
 Each candidate runs at most once per worker. The diagnostics field `warm`
 shows `armed` while waiting, `busy` while rendering, then the sample cost
@@ -897,16 +905,21 @@ full-buffer and retry paths of the recognized bundle. It leaves VobSub
 downloads and the public fetch API alone.
 
 The client intercepts the shared worker's initialization only after script
-content confirms `libbitsub`. For the matching same-origin, hashed JS and
-WASM assets, it fetches the JS without redirects and removes bare `core-js`
-side-effect imports from recognized bindings. The worker imports the
-temporary module and uses the original WASM URL. The client revokes the
-module URL on reply, worker error or termination. A timeout, incompatible
+content confirms `libbitsub`. It resolves relative asset paths against the
+document base and checks both URLs for matching origin and hashed filenames.
+It fetches the JS without redirects and removes bare `core-js` side-effect
+imports from recognized bindings. The worker imports the temporary module
+and loads WASM from the resolved server URL. A fetch timeout, incompatible
 response or unrecognized module leaves initialization to the original loader.
+A retry cancels the previous download on that worker. The client revokes
+the temporary URL on reply, error, retry, termination or a 30-second import
+timeout. An import timeout never resends the initialization message.
 
-PGS and VobSub share the worker. Disposing a PGS renderer releases its
-parser by session ID, including a switch after `beginPgs` but before the
-first index. The worker can reuse its allocated memory on subsequent
+PGS and VobSub share the worker. A track closed while the worker is
+starting skips `beginPgs` when the loader resumes. After `beginPgs`,
+disposal releases the parser by session ID even before the first index
+or after a failed range request switches playback to the main thread.
+The worker can reuse its allocated memory on subsequent
 tracks. This preserves progressive startup and the selected ASS resolution.
 See the [G6 playback-order test](#lg-g6-playback-order-test).
 

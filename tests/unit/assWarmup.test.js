@@ -8,20 +8,41 @@ function cluster(start) {
     }));
 }
 
-function player(overrides) {
+function player(overrides, registrationOrder = false, beforeReady) {
     const runtime = loadInjectedRuntime();
     const worker = new runtime.window.Worker('subtitles-octopus-worker.js');
-    const listeners = new Set();
-    worker.addEventListener = (type, listener, capture) => {
-        if (type === 'message' && capture) listeners.add(listener);
+    runtime.window.Event = class {
+        constructor(type) { this.type = type; }
+        stopImmediatePropagation() { this.stopped = true; }
     };
-    worker.removeEventListener = (type, listener, capture) => {
-        if (type === 'message' && capture) listeners.delete(listener);
+    runtime.window.EventTarget = class {
+        listeners = [];
+        addEventListener(type, fn, capture) {
+            const entry = { type, fn };
+            if (!registrationOrder && capture) this.listeners.unshift(entry);
+            else this.listeners.push(entry);
+        }
+        removeEventListener(type, fn) {
+            this.listeners = this.listeners.filter(item => item.type !== type || item.fn !== fn);
+        }
+        dispatchEvent(event) {
+            for (const { type, fn } of this.listeners.slice()) {
+                if (type === event.type) fn(event);
+                if (event.stopped) break;
+            }
+        }
     };
+    const events = new runtime.window.EventTarget();
+    worker.addEventListener = events.addEventListener.bind(events);
+    worker.removeEventListener = events.removeEventListener.bind(events);
+    // Octopus subscribes before posting worker-init.
+    const seen = [];
+    worker.addEventListener('message', event => seen.push(event.data));
     function reply(data) {
-        let hidden = false;
-        for (const fn of listeners) fn({ data, stopImmediatePropagation() { hidden = true; } });
-        return hidden;
+        const event = new runtime.window.Event('message');
+        event.data = data;
+        events.dispatchEvent(event);
+        return !seen.includes(data);
     }
     worker.postMessage({
         target: 'worker-init', renderMode: 'wasm-blend', renderOnDemand: false, preMain: true,
@@ -29,6 +50,7 @@ function player(overrides) {
         fonts: ['https://server.example/FallbackFont/Fonts/Example.woff2?version=2'],
         ...overrides
     });
+    if (beforeReady) beforeReady(worker);
     reply({ target: 'ready' });
     function video(currentTime, extra) {
         runtime.clock.tick(200);
@@ -36,7 +58,43 @@ function player(overrides) {
     }
     function track(events) { reply({ target: 'get-events', events }); }
     function shots() { return worker.posted.filter(msg => msg.target === 'oneshot-render'); }
-    return { worker, reply, video, track, shots };
+    return { runtime, worker, reply, video, track, shots, events };
+}
+
+{
+    const { worker } = player({}, true);
+    assert.equal(worker.posted.length, 1, 'skip warmup when the player receives messages before capture listeners');
+}
+
+{
+    const { worker, reply } = player();
+    worker.postMessage({ target: 'get-events' });
+    assert.ok(reply({ target: 'get-events', events: cluster(20000) }), 'consume the private scan response');
+    assert.equal(reply({ target: 'get-events', events: [] }), false, 'deliver the later player request');
+    const early = player({}, false, w => w.postMessage({ target: 'get-events' }));
+    assert.equal(early.worker.posted.length, 2, 'avoid competing with an earlier player request');
+    assert.equal(early.reply({ target: 'get-events', events: [] }), false);
+}
+
+for (const target of ['free-track', 'set-track', 'set-track-by-url', 'destroy', 'worker-init']) {
+    const { worker, events, reply, track, video, shots } = player();
+    track(cluster(20000));
+    video(11);
+    video(11.2);
+    assert.equal(shots().length, 2);
+    worker.postMessage({ target });
+    for (const msg of shots()) {
+        assert.ok(reply({ target: 'canvas', op: 'oneshot-result', iteration: msg.iteration }),
+            'still suppress private frames after ' + target);
+    }
+    assert.equal(events.listeners.length, 1, 'only the player listener remains after both replies');
+}
+
+{
+    const { worker, events, reply } = player();
+    worker.postMessage({ target: 'free-track' });
+    assert.ok(reply({ target: 'get-events', events: cluster(20000) }), 'drain a scan after closing a track');
+    assert.equal(events.listeners.length, 1);
 }
 
 {
@@ -65,6 +123,45 @@ function player(overrides) {
     video(10.9);
     video(11.1);
     assert.equal(shots().length, 2, 'reuse the warmed styles across seeks');
+}
+
+{
+    const { worker, track, video, shots } = player();
+    track(cluster(20000));
+    video(11, { isPaused: false });
+    video(11);
+    assert.ok(worker.posted.filter(m => m.target === 'video').at(-1).currentTime > 11,
+        'the time-sync fix smooths out a repeated media sample');
+    assert.equal(shots().length, 0, 'a predicted clock advance must not start a preview while playback is stalled');
+    video(11.4);
+    assert.equal(shots().length, 2, 'the candidate remains available when the media clock advances');
+}
+
+for (const flag of ['paused', 'ended', 'seeking']) {
+    const { runtime, track, video, shots } = player();
+    const element = runtime.createElement('video');
+    element[flag] = true;
+    runtime.document.body.appendChild(element);
+    track(cluster(20000));
+    video(11);
+    video(11.2);
+    assert.equal(shots().length, 0, 'ignore video clock updates while ' + flag);
+    element[flag] = false;
+    video(11.4, { isPaused: false });
+    assert.equal(shots().length, 0, 'wait for two playing samples after ' + flag);
+    video(11.6);
+    assert.equal(shots().length, 2);
+}
+
+{
+    const { runtime, track, video, shots } = player();
+    const element = runtime.createElement('video');
+    element.playbackRate = 2;
+    runtime.document.body.appendChild(element);
+    track(cluster(20000));
+    video(14, { isPaused: false });
+    video(14.4);
+    assert.equal(shots().length, 0, 'a track opened at 2x has under four real seconds before the effect');
 }
 
 {
