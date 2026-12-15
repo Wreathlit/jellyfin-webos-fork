@@ -14,29 +14,14 @@
     var SAMPLE_OFFSET_MS = 250;
     var MIN_OVERLAP = 8;
 
-    // Octopus registers its listener before worker-init. Some engines
-    // dispatch at-target listeners in registration order even for capture.
-    function canInterceptReplies() {
-        try {
-            var target = new window.EventTarget();
-            var delivered = false;
-            var captured = false;
-            target.addEventListener('message', function () { delivered = true; });
-            target.addEventListener('message', function (event) {
-                captured = true;
-                event.stopImmediatePropagation();
-            }, true);
-            target.dispatchEvent(new window.Event('message'));
-            return captured && !delivered;
-        } catch (error) {
-            return false;
-        }
+    function isOctopusWorker(url) {
+        return typeof url === 'string' && /(^|\/)subtitles-octopus-worker\.js([?#]|$)/i.test(url);
     }
 
     function supports(init) {
         return init.renderMode === 'wasm-blend' && init.renderOnDemand === false
             && init.preMain === true && !init.dropAllAnimations
-            && /(^|\/)subtitles-octopus-worker\.js([?#]|$)/i.test(init.currentScript)
+            && isOctopusWorker(init.currentScript)
             && Array.isArray(init.fonts) && init.fonts.some(function (font) {
                 return typeof font === 'string' && /\.woff2$/i.test(font.split(/[?#]/)[0]);
             });
@@ -91,12 +76,15 @@
         if (!state.pending) detach(worker);
     }
 
-    function attach(worker, post) {
+    // On the G6, Worker message listeners run in registration order even
+    // with capture=true. Subscribe before Octopus receives its new worker.
+    // No request is sent until the init payload also matches.
+    function prepare(worker, url, post) {
+        if (!isOctopusWorker(url)) return;
         var state = {
             windows: [], previous: null, paused: false, rate: 1,
-            pending: 0, retired: false, stats: { status: 'init' }
+            pending: 0, retired: false, stats: { status: 'created' }
         };
-        latest = state.stats;
         state.receive = function (event) {
             var data = event.data;
             if (!data) return;
@@ -128,13 +116,17 @@
 
     function observe(worker, message, post) {
         if (!message) return;
-        if (message.target === 'worker-init') {
-            retire(worker);
-            if (!workers.has(worker) && supports(message) && canInterceptReplies()) attach(worker, post);
-            return;
-        }
         var state = workers.get(worker);
         if (!state || state.retired) return;
+        if (message.target === 'worker-init') {
+            if (state.stats.status === 'created' && supports(message)) {
+                state.stats.status = 'init';
+                latest = state.stats;
+            } else {
+                retire(worker);
+            }
+            return;
+        }
         // A player request queued before ready owns the first scan reply.
         if (message.target === 'destroy' || message.target === 'free-track'
             || message.target === 'set-track' || message.target === 'set-track-by-url'
@@ -176,6 +168,7 @@
     }
 
     Runtime.define('subtitles.assWarmup', {
+        prepare: prepare,
         observe: observe,
         detach: detach,
         status: function () { return latest ? latest.status : '-'; }

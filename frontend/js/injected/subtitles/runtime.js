@@ -1239,6 +1239,18 @@
             return;
         }
 
+        // Octopus subscribes to messages before it posts worker-init.
+        // Preserve native construction, options and subclass prototypes.
+        if (typeof Proxy === 'function' && typeof Reflect !== 'undefined' && Reflect.construct) {
+            window.Worker = new Proxy(window.Worker, {
+                construct: function (target, args, newTarget) {
+                    var worker = Reflect.construct(target, args, newTarget);
+                    assWarmup.prepare(worker, args[0], originalPostMessage);
+                    return worker;
+                }
+            });
+        }
+
         var patchedPostMessage = function () {
             var message = arguments.length ? arguments[0] : null;
             var assets = getLibbitsubWorkerAssets(message);

@@ -761,9 +761,11 @@ one millisecond per call. The same styles rendered quickly on later passes.
 
 [`assWarmup.js`](frontend/js/injected/subtitles/assWarmup.js) uses the
 SubtitlesOctopus worker protocol for real-time `wasm-blend` playback with a
-WOFF2 font. A local event probe checks whether a capture listener can
-intercept replies before the player's existing listener. If the probe
-fails, the player keeps its normal rendering path without warmup.
+WOFF2 font. On the G6, worker messages reach listeners in registration
+order even when the later listener requests capture. The client registers
+its listener as soon as it constructs a `subtitles-octopus-worker.js`
+worker, before the player subscribes. It checks the initialization message
+before enabling warmup. Workers created before the hook keep normal playback.
 The client requests the event list once after the worker signals ready.
 Only candidate gap times are retained. A candidate needs at least eight
 events active 250 ms into the next group. Two advancing media timestamps
@@ -1258,7 +1260,7 @@ download result assignments as well as the loader's import syntax.
 
 On the same G6 and Web 12.4, the test scene included a blank interval
 from 21:58.000 to 22:12.420. Two styles and 21 simultaneous events were
-active 250 ms into the effect. The new client reported `warm=1915ms`
+active 250 ms into the effect. The first warmup build reported `warm=1915ms`
 before playback reached that effect. The renderer retained the same
 1080p canvas, font set, animations and 23.976 fps target.
 
@@ -1267,6 +1269,9 @@ before playback reached that effect. The renderer retained the same
 | Previous build, first pass | 6 | 941.9 ms | 966 ms |
 | Warmup enabled, first pass | 48 | 38.9 ms | 99 ms |
 | Warmup enabled, seek back and replay | 49 | 33.5 ms | 82 ms |
+| Listener order probe (`31c6308`), first pass | 3 | 990.1 ms | 1,014 ms |
+| Listener registered at construction, first pass | 46 | 42.6 ms | 99 ms |
+| Listener registered at construction, replay | 47 | 35.5 ms | 97 ms |
 
 The two-second window uses the worker's subtitle timestamps starting at
 22:12.420. The last column measures consecutive canvas draws during the
@@ -1274,6 +1279,16 @@ effect through 22:25.5. Worker calls and canvas draws are independent of
 the TV panel refresh count. In a separate comparison with fresh workers
 on the TV, all 15 sampled timestamps matched for image positions, dimensions,
 pixel checksums and change flags with and without warmup.
+
+The last three runs cover a regression found during the G6 retest.
+Chromium 132 on this TV dispatched messages to the first registered
+worker listener before the later capture listener. The probe in `31c6308`
+therefore disabled warmup (`warm=-`). Registering the listener at worker
+construction restored `warm=1914ms` before the effect. An isolated worker
+test delivered the regular render reply to the player listener and kept
+the event list and both private frames out of it. On the two full playback
+runs the first nonempty frames used subtitle times 22:12.429 and 22:12.426.
+Both runs stayed below 100 ms between consecutive draws during the effect.
 
 To retest, open the ASS track in a new session, start during a long blank
 interval before a dense effect and watch the `warm` field. Check that the

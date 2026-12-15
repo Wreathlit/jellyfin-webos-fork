@@ -8,9 +8,8 @@ function cluster(start) {
     }));
 }
 
-function player(overrides, registrationOrder = false, beforeReady) {
+function player(overrides, registrationOrder = true, beforeReady, script = 'subtitles-octopus-worker.js') {
     const runtime = loadInjectedRuntime();
-    const worker = new runtime.window.Worker('subtitles-octopus-worker.js');
     runtime.window.Event = class {
         constructor(type) { this.type = type; }
         stopImmediatePropagation() { this.stopped = true; }
@@ -33,8 +32,10 @@ function player(overrides, registrationOrder = false, beforeReady) {
         }
     };
     const events = new runtime.window.EventTarget();
-    worker.addEventListener = events.addEventListener.bind(events);
-    worker.removeEventListener = events.removeEventListener.bind(events);
+    const Worker = runtime.window.Worker;
+    Worker.prototype.addEventListener = events.addEventListener.bind(events);
+    Worker.prototype.removeEventListener = events.removeEventListener.bind(events);
+    const worker = new Worker(script);
     // Octopus subscribes before posting worker-init.
     const seen = [];
     worker.addEventListener('message', event => seen.push(event.data));
@@ -61,9 +62,29 @@ function player(overrides, registrationOrder = false, beforeReady) {
     return { runtime, worker, reply, video, track, shots, events };
 }
 
+for (const registrationOrder of [true, false]) {
+    const { worker, reply, video, shots } = player({}, registrationOrder, null,
+        'https://server.example/web/subtitles-octopus-worker.js?v=4.2');
+    assert.equal(worker.posted.length, 2, 'warmup also runs on G6 with registration-order dispatch');
+    assert.ok(reply({ target: 'get-events', events: cluster(20000) }));
+    video(11);
+    video(11.2);
+    assert.equal(shots().length, 2);
+    for (const msg of shots()) {
+        assert.ok(reply({ target: 'canvas', op: 'oneshot-result', iteration: msg.iteration }));
+    }
+    assert.equal(reply({ target: 'canvas', op: 'oneshot-result', iteration: 7 }), false);
+}
+
 {
-    const { worker } = player({}, true);
-    assert.equal(worker.posted.length, 1, 'skip warmup when the player receives messages before capture listeners');
+    const { worker, events, runtime } = player({}, false, null, 'unrelated.js');
+    assert.equal(worker.posted.length, 1, 'an init payload alone cannot authorize an unrelated worker');
+    assert.equal(events.listeners.length, 1);
+    class Child extends runtime.window.Worker {}
+    const child = new Child('blob:vendor');
+    assert.ok(child instanceof Child && child instanceof runtime.window.Worker);
+    assert.equal(child.scriptUrl, 'blob:vendor');
+    assert.equal(events.listeners.length, 1, 'do not install ASS listeners on other workers');
 }
 
 {
@@ -185,8 +206,9 @@ for (const options of [
     { renderOnDemand: true }, { renderMode: 'lossy' }, { fonts: ['font.ttf'] },
     { currentScript: 'different-worker.js' }, { dropAllAnimations: true }
 ]) {
-    const { worker } = player(options);
+    const { worker, events } = player(options);
     assert.equal(worker.posted.length, 1, 'other modes and fonts must keep their original protocol');
+    assert.equal(events.listeners.length, 1, 'remove the early listener for unsupported configurations');
 }
 
 for (const events of [

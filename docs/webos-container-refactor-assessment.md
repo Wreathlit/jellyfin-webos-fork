@@ -278,8 +278,9 @@ Completed migration steps:
   before dense events, sends private render requests to the ASS worker
   and consumes only its own offscreen results. It checks the original
   timestamps before clock correction and the video's playback state.
-  A probe disables warmup if the player would receive private frames
-  before the capture listener. Track replacement stops scheduling and
+  The constructor hook registers the listener on matching Octopus workers
+  before the player subscribes. The initialization message determines
+  whether to keep that listener. Track replacement stops scheduling and
   drains queued replies. Termination removes the listener immediately.
 - `frontend/js/injected/subtitles/runtime.js` owns script interception queueing,
   ASS worker interception, monotonic media time clamping, `libbitsub` backend
