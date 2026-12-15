@@ -70,6 +70,7 @@
     var pgsScriptObjectPatchCount = 0;
     var pgsScriptModePatchCount = 0;
     var pgsRendererBackend = 'unknown';
+    var libbitsubPgsLoad = null;
     // How the current backend was classified: 'url' (script URL hint before the
     // content was fetched) or 'text' (actual bundle content). A URL-hint-only
     // libbitsub latch may be corrected by the fetched content.
@@ -225,7 +226,73 @@
         var options = window.WebOSPgsRendererOptions || {};
         options.forceMainThread = !!deps.getPgsForceMainThread();
         options.patchObjectReuse = !!deps.getPgsPatchObjectReuse();
+        options.enableProgressiveLoad = enableProgressivePgsLoad;
         window.WebOSPgsRendererOptions = options;
+    }
+
+    function enableProgressivePgsLoad(renderer) {
+        // libbitsub 1.11 publishes an index as it feeds the parser, but its
+        // init() waits for the entire track before starting the frame loop.
+        // Limit the workaround to instances with that streaming interface.
+        if (!renderer || renderer.format !== 'pgs' || !renderer.streamingLoad
+            || typeof renderer.applyPgsIndexState !== 'function'
+            || typeof renderer.findCurrentIndex !== 'function'
+            || typeof renderer.startRenderLoop !== 'function'
+            || typeof renderer.onEvent !== 'function'
+            || renderer.animationFrameId !== null || renderer.disposed !== false) {
+            return renderer;
+        }
+
+        var start = renderer.startRenderLoop;
+        var find = renderer.findCurrentIndex;
+        var onEvent = renderer.onEvent;
+        var startedAt = Date.now();
+        var load = { count: 0, firstMs: null, doneMs: null, failed: false };
+        libbitsubPgsLoad = load;
+
+        // The normal init() call after the final chunk must not schedule a
+        // second rAF chain or resurrect a track discarded during the fetch.
+        renderer.startRenderLoop = function () {
+            if (!this.disposed && this.animationFrameId === null) {
+                return start.call(this);
+            }
+        };
+
+        function findIndexedCue(time) {
+            var index = find.call(this, time);
+            // The last partial cue has no known end. Holding it during a
+            // forward seek would show old dialogue until the download caught up.
+            if (index < 0 || index >= load.count - 1) {
+                // seeked resets the index to -1 without clearing the canvas.
+                if (this.lastRenderedIndex === -1 && this.lastRenderedData) {
+                    this.lastRenderedIndex = null;
+                }
+                return -1;
+            }
+            return index;
+        }
+
+        renderer.onEvent = function (event) {
+            if (!this.disposed && event) {
+                if (event.type === 'indexed' && event.format === 'pgs' && event.metadata) {
+                    load.count = event.metadata.cueCount;
+                    if (event.partial === true && load.count > 1 && this.animationFrameId === null) {
+                        this.findCurrentIndex = findIndexedCue;
+                        this.startRenderLoop();
+                    } else if (event.partial === false) {
+                        this.findCurrentIndex = find;
+                        load.doneMs = Date.now() - startedAt;
+                    }
+                } else if (event.type === 'cue-change' && event.cue && event.cue.compositionCount > 0
+                    && load.firstMs === null) {
+                    load.firstMs = Date.now() - startedAt;
+                } else if (event.type === 'error') {
+                    load.failed = true;
+                }
+            }
+            return onEvent.apply(this, arguments);
+        };
+        return renderer;
     }
 
     function createPgsRenderGuard() {
@@ -302,6 +369,7 @@
     function resetTimingState(reason) {
         monotonicMediaTimeEntries = [];
         assWorkerVideoStateEntries = [];
+        libbitsubPgsLoad = null;
         syncPgsRenderGuard();
         deps.debugLog('Reset subtitle timing state (' + reason + ')');
     }
@@ -1095,6 +1163,7 @@
             assWorkerTimeSyncClampCount: assWorkerTimeSyncClampCount,
             assTimeSyncFixEnabled: !!deps.getAssTimeSyncFixEnabled(),
             pgsRendererBackend: pgsRendererBackend,
+            libbitsubPgsLoad: libbitsubPgsLoad,
             showLegacyPgsFeatures: shouldShowLegacyPgsFeatures(),
             pgsForceMainThread: !!deps.getPgsForceMainThread(),
             pgsPatchObjectReuse: !!deps.getPgsPatchObjectReuse(),

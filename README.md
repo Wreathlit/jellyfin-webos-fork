@@ -134,12 +134,13 @@ ordered in `frontend/js/index.js` (`injectedScriptUrls`) and enforced by
   (including video `Rotation` copy-gating) used by dimming and burn-in logic.
 - `playback/playbackInfoPatches.js` — PlaybackInfo URL/body bitrate and nested
   device-profile body patching, plus burned-in subtitle de-duplication.
-- `subtitles/scriptPatches.js` — pure ASS/PGS renderer script text replacement,
-  `libbitsub` backend detection, and `subtitles.assTimeSync` clock-sample
-  evaluation.
+- `subtitles/scriptPatches.js` — ASS/PGS script transformations, including
+  detection of `libbitsub` and the hook at the player's `PgsRenderer` call
+  site, plus `subtitles.assTimeSync` clock-sample evaluation.
 - `subtitles/runtime.js` — external-script interception queue, ASS Worker
   `postMessage`/`terminate` hooks, monotonic media time clamping, `libbitsub`
-  backend latch, and legacy `libpgs` runtime guards/counters.
+  backend detection and progressive PGS rendering, and legacy `libpgs` runtime
+  guards/counters.
 - `ui/pointerFirstClick.js` — Magic Remote / pointer direct first-click
   activation.
 - `ui/headerPin.js` — non-playback header pinning, offset measurement, and
@@ -799,11 +800,10 @@ Status: verified workaround. The verified good combination is `target=main`,
 `obj=on`; the isolation matrix behind that is under `Real-device notes`. Both
 PGS switches remain available on `libpgs` for future isolation or for
 evaluating a safe non-Blob worker patch. Jellyfin Web 12 replaces `libpgs` with
-`libbitsub`; the injected runtime detects that backend from loaded player and
-renderer scripts before applying PGS rewrites, removes these now-inapplicable
-switches, and does not attempt to patch `libbitsub` pending real-device testing
-of the final Jellyfin 12 build. ASS rewriting remains independent and can still
-apply when both subtitle implementations share a bundle.
+`libbitsub`. The injected runtime detects that backend from the player and
+renderer scripts, hides the two legacy switches, and skips the `libpgs`
+rewrites. ASS rewriting remains independent and can still apply when both
+subtitle implementations share a bundle.
 
 Backend classification prefers bundle content over the script URL, because a
 hashed or mislabeled filename must not outrank the code actually loaded, and it
@@ -812,6 +812,41 @@ marker in some other bundle cannot flip it back. A URL-hint-only classification
 is provisional and the same script's fetched content may still correct it — so
 content that merely *confirms* the current backend has to promote the hint to
 confirmed, otherwise the latch never closes and stays overridable forever.
+
+### Delayed PGS subtitles on Jellyfin Web 12.4
+
+**Verified on an LG G6 OLED (2026).** The opening PGS subtitle appeared
+around its scheduled start, 2.002 seconds into the film, while the TV was
+still downloading the track. See the [G6 measurements and retest procedure](#lg-g6-pgs-startup-test).
+
+Jellyfin Web 12.4 enables streaming and HTTP range requests in
+[`htmlVideoPlayer`](https://github.com/jellyfin/jellyfin-web/blob/v12.4/src/plugins/htmlVideoPlayer/plugin.js#L442-L462).
+In [`libbitsub` 1.11.0](https://unpkg.com/libbitsub@1.11.0/dist/ts/renderers.js),
+`loadPgsStreaming()` publishes partial indexes as chunks arrive. However,
+`init()` waits for `loadSubtitles()` to finish before calling
+`startRenderLoop()`. A slow download can therefore skip the opening dialogue
+even when the TV already has the relevant cues.
+
+The fix runs automatically for compatible PGS renderers.
+
+1. [`patchLibbitsubPgsPlayer()`](frontend/js/injected/subtitles/scriptPatches.js)
+   wraps the player's `new libbitsub.PgsRenderer(options)` call. The standalone vendor
+   chunk and the shared bitmap subtitle options stay unchanged.
+2. [`enableProgressivePgsLoad()`](frontend/js/injected/subtitles/runtime.js)
+   checks the instance's streaming interface. On a partial `indexed` event
+   with at least two timestamps, it starts the existing render loop. The
+   second timestamp establishes the end of the first cue.
+3. During loading, the renderer withholds the last indexed cue until its
+   successor arrives. Seeking beyond the available interval clears old text.
+   The final index restores normal lookup, including the last cue.
+4. The normal end-of-load call reuses the running loop. A late response
+   cannot restart a disposed track. An unrecognized renderer keeps its
+   original behavior.
+
+The fix preserves VobSub, server delivery, burn-in settings and the legacy
+`libpgs` workarounds. An uncached MKV may still need time for server-side
+extraction. Resuming far into a movie can also require more chunks before
+the index covers the playback position.
 
 ### Jellyfin 12.x compatibility
 
@@ -851,7 +886,7 @@ Approach:
   hold focus).
 
 Status: verified against Jellyfin `v12.4` server/web sources and covered by unit
-tests; pending real-device soak on a live Jellyfin 12 server.
+tests. PGS startup has also been tested on an LG G6 with Jellyfin 12.4.
 
 ### Playback diagnostics overlay
 
@@ -889,7 +924,14 @@ Approach:
 Status: active diagnostic tool. On `libpgs`, PGS patch counters such as `mode1`
 and `o1` mean the conditional hook was installed into that renderer. They do not
 mean the switch is currently active; use `target=main/auto` and `obj=on/off` for
-the active test case. On `libbitsub`, only `PGS backend=libbitsub` is shown.
+the active test case. On `libbitsub`, the backend line includes the latest
+progressive PGS load when available. Both timers start at renderer creation.
+
+| Field | Meaning |
+| --- | --- |
+| `indexed` | Number of PGS entries parsed so far, including clear events. |
+| `first` | Time to the first cue event with a nonempty composition, including any initial silence. A dash means none has arrived yet. |
+| `done` | Time to the final index, or `loading` while pending and `error` if the renderer reports failure. |
 
 ### Injected runtime startup
 
@@ -1035,9 +1077,61 @@ Two defects came from assuming a newer engine than the fork ships on.
 
 ## Real-device notes
 
+### LG G6 PGS startup test
+
+Tested on 2026-12-15 with an LG OLED65G6 (webOS Chromium 132), client
+1.2.2, Jellyfin Server and Web 12.4, and `libbitsub` 1.11.0. The same
+1920×1080 MKV had an embedded PGS track of 58,580,808 bytes (55.9 MiB)
+with 2,630 index entries. The TV received HTTP 206 responses in 512 KiB
+chunks after a one-byte range probe.
+
+The elapsed times below use the same starting event in each TV console
+trace, `renderer-change` to WebGL2. Cue numbers are zero-based. The last
+column uses the film's playback clock.
+
+| Run | First 21 entries indexed | First cue event | Cue index | Cue start in film |
+| --- | ---: | ---: | ---: | ---: |
+| Original, completed load 1 | 0.459 s | 31.303 s | 14 | 9.301 s |
+| Original, completed load 2 | 0.456 s | 7.562 s | 9 | 6.840 s |
+| Progressive rendering | 1.083 s | 2.703 s | 0 | 2.002 s |
+
+Two earlier original runs ended with 1,824 and 1,007 entries indexed and
+no cue event. In the patched run the first cue arrived with 178 entries
+indexed. The viewer confirmed that the opening subtitle was visible around
+two seconds into playback. Both builds fell back to main-thread decoding
+after worker initialization failed. The test did not isolate server cache
+state or measure the effect of playing the file on another client.
+
+The [diagnostics overlay](frontend/js/injected/diagnostics/overlay.js)
+starts its timer at renderer creation, 82 ms before the WebGL2 event in
+the patched run. It recorded `first=2785ms` and `done=28407ms`. The first
+nonempty cue therefore preceded the final index by 25.622 seconds.
+
+#### How to retest
+
+1. Enable the webOS playback diagnostics overlay. Select a client-rendered
+   PGS track with a known early cue and start playback from the beginning.
+2. Check for `PGS backend=libbitsub` and a rising `indexed` count. Verify
+   the first subtitle on screen at its expected film time. On a sufficiently
+   slow load, `first` should become numeric while `done=loading`.
+3. During a separate load, seek past the partial index. Previous text
+   should clear and the correct cue should appear once indexing catches up.
+   Switch tracks or disable subtitles before completion and check that the
+   old track stays off.
+4. Let a load finish. Check that `done` becomes numeric and subtitles keep
+   advancing. If the fields are absent, check that the track uses client
+   rendering and that the player constructor and renderer interface still
+   match the hook. For a stalled download, check `sup=` and the server's
+   extraction logs.
+
+Run `node tests/unit/libbitsubPgs.test.js` for the simulated player and
+renderer lifecycle checks, or `npm test` for the full suite.
+
+### ASS and legacy libpgs diagnostics
+
 - For ASS tests, `assWorker clamp` increasing means small backward video-time
   samples are being corrected.
-- For PGS tests, `pgs time` increasing means the client libpgs time patch is
+- For legacy PGS tests, `pgs time` increasing means the client libpgs time patch is
   active.
 - For PGS OffscreenCanvas tests, `pgs render req/post` increasing means the
   client render path is active.

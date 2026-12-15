@@ -30,10 +30,12 @@ The app is already a Jellyfin Web container:
     `playback/hdrDecisions.js` (HDR/Dolby Vision, video-delivery, and rotation
     copy-gating decisions), `playback/playbackInfoPatches.js` (PlaybackInfo
     bitrate and subtitle-delivery transforms);
-  - `subtitles/scriptPatches.js` (pure ASS/PGS script text surgery, `libbitsub`
-    detection, and `subtitles.assTimeSync` clock-sample evaluation) and
+  - `subtitles/scriptPatches.js` (ASS/PGS script transformations, `libbitsub`
+    detection, the PGS constructor hook, and `subtitles.assTimeSync` clock
+    evaluation) and
     `subtitles/runtime.js` (script interception queue, ASS worker hooks,
-    monotonic media time, `libbitsub` latch, and legacy `libpgs` guards/counters);
+    monotonic media time, `libbitsub` backend selection and progressive PGS
+    rendering, and legacy `libpgs` guards/counters);
   - `ui/pointerFirstClick.js` (pointer direct activation),
     `ui/headerPin.js` (header pinning + observer), `ui/qualityMenu.js` (action-
     sheet quality menu + native select patching), `ui/settingsInjection.js`
@@ -144,6 +146,38 @@ Do a small migration only if bitrate failures continue:
 This is much smaller than a container rewrite and directly targets the observed
 failure mode.
 
+## PGS startup on Jellyfin Web 12.4
+
+The [LG G6 test](../README.md#lg-g6-pgs-startup-test) on 2026-12-15 showed
+why subtitle delivery and rendering need separate diagnostics. With a large
+embedded PGS track, the original player had 21 entries indexed within half a
+second of WebGL2 initialization in both completed runs. The first cue events
+arrived 31.303 and 7.562 seconds after initialization. In the patched run,
+the viewer saw cue 0 at its expected film time, about two seconds in. The
+first nonempty cue event preceded completion of the index by 25.622 seconds.
+
+The fix fits the existing module split.
+
+- [`scriptPatches.js`](../frontend/js/injected/subtitles/scriptPatches.js)
+  recognizes the Jellyfin Web player code and wraps construction of its
+  `PgsRenderer` instance. Standalone `libbitsub` chunks retain their direct
+  loading path. VobSub and legacy `libpgs` keep independent behavior.
+- [`runtime.js`](../frontend/js/injected/subtitles/runtime.js) checks the
+  streaming interface and starts the existing frame loop once two timestamps
+  are available. The partial lookup excludes the open-ended last cue and
+  clears stale pixels after a seek beyond the index. The final index restores
+  normal lookup. The loop guard handles load completion and track disposal.
+- [`overlay.js`](../frontend/js/injected/diagnostics/overlay.js) reads
+  `libbitsubPgsLoad` from the subtitle snapshot. The `indexed`, `first` and
+  `done` fields distinguish parsing progress, the first nonempty cue and
+  index completion. The existing `sup=` field reports the subtitle request.
+
+When updating Jellyfin Web, check the player constructor and the renderer's
+`indexed` event, lookup and frame-loop lifecycle against the new build.
+[`libbitsubPgs.test.js`](../tests/unit/libbitsubPgs.test.js) exercises the
+injected hook with a simulated renderer. Repeat the device test to verify
+the actual bundle still matches and the first cue appears on screen.
+
 ## When To Reconsider The Larger Refactor
 
 Revisit the container/module refactor if any of these become true. Status as of
@@ -163,8 +197,9 @@ the 2026-08 review, which is the point of writing them down:
   `subtitles/runtime.js` communicate only through explicit callbacks.
 - Not met. Upstream Jellyfin Web changes repeatedly break the same class of
   patches.
-- Not met. ASS/PGS renderer patches need multiple version-specific
-  implementations.
+- **Updated 2026-12-15.** PGS now has two backend-specific paths. Content
+  detection keeps the legacy `libpgs` timing and object-reuse fixes separate
+  from progressive `libbitsub` startup. Both fit the existing subtitle modules.
 - **Met, and since addressed.** Diagnostics need structured state from several
   independent patches — `diagnostics/overlay.js` now consumes a single read-only
   snapshot callback (`getDiagnosticsSnapshot()` + `subtitles.runtime.getDiagnostics()`)
@@ -219,11 +254,11 @@ Completed migration steps:
   traversal, while `webOS.js` keeps fetch/XHR interception, playback-start force
   windows, and diagnostic side effects.
 - `frontend/js/injected/subtitles/scriptPatches.js` owns pure ASS/PGS renderer
-  script text replacement, `libbitsub` detection, and `subtitles.assTimeSync`
-  clock-sample evaluation.
+  script text replacement, `libbitsub` detection and player integration, and
+  `subtitles.assTimeSync` clock-sample evaluation.
 - `frontend/js/injected/subtitles/runtime.js` owns script interception queueing,
   ASS worker interception, monotonic media time clamping, `libbitsub` backend
-  latching, and legacy `libpgs` runtime guards/counters.
+  latching and progressive PGS startup, and legacy `libpgs` runtime guards/counters.
 - `frontend/js/injected/ui/pointerFirstClick.js`, `ui/headerPin.js`,
   `ui/qualityMenu.js`, and `ui/settingsInjection.js` own the independent UI
   patches, route hooks, and DOM observers.

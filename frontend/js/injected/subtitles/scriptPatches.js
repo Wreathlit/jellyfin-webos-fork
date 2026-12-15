@@ -349,12 +349,25 @@
         return result;
     }
 
+    function patchLibbitsubPgsPlayer(text) {
+        // Wrap just the player-owned PGS instance. The standalone vendor
+        // chunk, VobSub constructor and shared bitmap options stay untouched.
+        if (!text || !containsAll(text, ['[libbitsub] pgs', 'renderPgs', '.PgsRenderer'])
+            || text.indexOf('WebOSPgsRendererOptions.enableProgressiveLoad') !== -1) {
+            return text;
+        }
+        return text.replace(/\bnew\s+[\w$]+\.PgsRenderer\(\s*[\w$]+\s*\)/g, function (constructor) {
+            return '(window.WebOSPgsRendererOptions&&window.WebOSPgsRendererOptions.enableProgressiveLoad'
+                + '||function(r){return r})(' + constructor + ')';
+        });
+    }
+
     function patchSubtitleRendererScriptText(text, options) {
         var classification = classifyPgsRendererBackend(text, options && options.url);
         var pgsBackend = classification.backend;
         var ass = patchAssRendererScriptText(text, options);
         var pgs = pgsBackend === PGS_BACKEND_LIBBITSUB
-            ? createPgsPatchResult(ass.text)
+            ? createPgsPatchResult(patchLibbitsubPgsPlayer(ass.text))
             : patchPgsRendererScriptText(ass.text, options);
 
         return {

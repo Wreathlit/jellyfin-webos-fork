@@ -286,7 +286,14 @@
 
     function formatPgsLine(subtitles) {
         if (!subtitles.showLegacyPgsFeatures) {
-            return 'PGS backend=' + subtitles.pgsRendererBackend;
+            var line = 'PGS backend=' + subtitles.pgsRendererBackend;
+            var load = subtitles.libbitsubPgsLoad;
+            if (load) {
+                line += ' indexed=' + load.count
+                    + ' first=' + (load.firstMs === null ? '-' : load.firstMs + 'ms')
+                    + ' done=' + (load.failed ? 'error' : load.doneMs === null ? 'loading' : load.doneMs + 'ms');
+            }
+            return line;
         }
         return 'PGS backend=' + subtitles.pgsRendererBackend + ' ' + formatPgsInfo(subtitles);
     }
