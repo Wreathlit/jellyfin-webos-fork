@@ -73,6 +73,18 @@ module.exports = async function () {
     oldPlay.respond(500);
     expectOverlay('206 2b', 19);
 
+    const reused = request(20);
+    reused.respond(206, 'first');
+    reused.open('GET', 'https://server.example/Items/movie');
+    reused.send();
+    reused.respond(404, 'other response');
+    expectOverlay('206 5b', 20);
+    reused.open('GET', url(21));
+    reused.send();
+    reused.abort();
+    expectOverlay('cancelled', 21);
+    assert.strictEqual(reused.listeners.loadend.length, 1, 'a reused subtitle XHR installs one observer');
+
     function playbackInfo() {
         const xhr = new window.XMLHttpRequest();
         xhr.open('POST', 'https://server.example/Items/movie/PlaybackInfo');

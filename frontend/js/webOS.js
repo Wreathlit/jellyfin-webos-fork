@@ -25,16 +25,15 @@
 
     var webOSPatchRuntime = window.__JellyfinWebOSPatchRuntime;
     var parsePositiveInteger = webOSPatchRuntime.parsePositiveInteger;
-    var toArray = webOSPatchRuntime.toArray;
-    var cloneShallowObject = webOSPatchRuntime.cloneShallowObject;
     var createManagedObserver = webOSPatchRuntime.createManagedObserver;
     var webOSFeatureRegistry = webOSPatchRuntime.get('core.features');
     var parseStoredNumber = webOSFeatureRegistry.parseStoredNumber;
-    var webOSMediaStreams = webOSPatchRuntime.get('core.mediaStreams');
     var webOSProfilePatches = webOSPatchRuntime.get('playback.profilePatches');
     var webOSHdrDecisions = webOSPatchRuntime.get('playback.hdrDecisions');
     var webOSHdrHls = webOSPatchRuntime.get('playback.hdrHls');
     var webOSPlaybackInfoPatches = webOSPatchRuntime.get('playback.playbackInfoPatches');
+    var webOSSubtitleFetch = webOSPatchRuntime.get('diagnostics.subtitleFetch');
+    var webOSNetworkHooks = webOSPatchRuntime.get('playback.networkHooks');
     var webOSSubtitleRuntime = webOSPatchRuntime.get('subtitles.runtime');
     var webOSPointerFirstClick = webOSPatchRuntime.get('ui.pointerFirstClick');
     var webOSHeaderPin = webOSPatchRuntime.get('ui.headerPin');
@@ -43,12 +42,10 @@
     var webOSDiagnosticsOverlay = webOSPatchRuntime.get('diagnostics.overlay');
 
     debugLog('WebOS adapter');
-    var PlaybackState = {
-        IDLE: 'idle',
-        PLAYING: 'playing',
-        EXITING: 'exiting'
-    };
-    var playbackState = PlaybackState.IDLE;
+    var sessionState = webOSPatchRuntime.get('playback.sessionState');
+    var PlaybackState = sessionState.states;
+    var playback = sessionState.create();
+    var sessionProbe = webOSPatchRuntime.get('playback.sessionProbe').create(playback, setPlaybackVideoDelivery, debugLog);
     var exitToIdleTimer = null;
     var EXIT_TO_IDLE_TIMEOUT = 2000;
     var PLAYBACK_INFO_MAX_BITRATE_PARAM = 'MaxStreamingBitrate';
@@ -157,23 +154,12 @@
             clearHdrUiInfoFallbackScanTimer();
         }
     });
-    // Keep just the active request and a possible next title/version. Request
-    // identity invalidates late callbacks even when the same URL plays twice.
-    var playback = { itemId: null, sourceId: null, request: null, prefetch: null };
     var mediaItemDynamicRangeCache = {};
     var MEDIA_DYNAMIC_RANGE_CACHE_LIMIT = 64;
     var mediaItemDynamicRangeInFlight = {};
-    var playbackInfoInterceptionInitialized = false;
-    var playbackSessionProbeFetch = null;
-    var latestPlaybackSessionProbe = null;
-    var playbackSessionProbeTimers = [];
-    var playbackSessionProbeGeneration = 0;
-    var issuedSessionRead = 0;
-    var appliedSessionRead = 0;
     var playbackStartFallbackTimers = [];
     var playbackStartFallbackGeneration = 0;
     var pgsSubtitleDeliveryDiagnostic = 'none';
-    var latestSubtitleRequest = null;
     var playbackTranscodeReasonsDiagnostic = 'none';
     var playbackVideoStreamDiagnostic = 'none';
     var pauseKeyCompatInitialized = false;
@@ -292,25 +278,17 @@
     }
 
     function setPlaybackState(nextState, reason) {
-        // A lookup can precede the first fullscreen or session announcement.
-        // Cancel on explicit exit even while idle. The delayed idle transition
-        // belongs to the previous title and may overlap the next lookup.
-        if (nextState !== PlaybackState.PLAYING && reason !== 'exit-timeout') {
-            webOSHdrHls.reset();
-            playback.request = null;
-        }
-        if (playbackState === nextState) {
-            return;
-        }
+        var change = playback.transition(nextState, reason);
+        if (change.explicitExit) webOSHdrHls.reset();
+        var previousState = change.previous;
+        if (previousState === nextState) return;
 
-        var previousState = playbackState;
-        playbackState = nextState;
         debugLog('Playback state: ' + previousState + ' -> ' + nextState + ' (' + reason + ')');
 
         clearExitToIdleTimer();
         if (nextState === PlaybackState.EXITING) {
             exitToIdleTimer = setTimeout(function () {
-                if (playbackState === PlaybackState.EXITING) {
+                if (playback.state === PlaybackState.EXITING) {
                     setPlaybackState(PlaybackState.IDLE, 'exit-timeout');
                 }
             }, EXIT_TO_IDLE_TIMEOUT);
@@ -323,7 +301,7 @@
         // querySelectorAll running while the user browsed the library.
         webOSQualityMenu.setObserverEnabled(nextState === PlaybackState.PLAYING);
         hdrUiInfoObserver.setEnabled(nextState === PlaybackState.PLAYING && playbackDynamicRange === 'unknown');
-        if (nextState === PlaybackState.PLAYING && previousState !== PlaybackState.PLAYING) {
+        if (nextState === PlaybackState.PLAYING) {
             startPlaybackStartMaxBitrateForce('playback-start');
             armHdrUiInfoCorrectionWindow('playback-start');
             if (previousState === PlaybackState.EXITING && playback.request && playback.request.itemId) {
@@ -337,13 +315,10 @@
             schedulePlaybackStartFallbackChecks('playback-start-fallback');
         }
         if (nextState !== PlaybackState.PLAYING) {
-            latestSubtitleRequest = null;
-            // Keep an already resolved next episode for a matching session
-            // announcement. In-flight responses belong to the old playback.
-            if (playback.prefetch && !playback.prefetch.pending) playback.prefetch = null;
+            webOSSubtitleFetch.reset();
             mediaItemDynamicRangeInFlight = {};
             clearPlaybackStartFallbackTimers();
-            clearPlaybackSessionProbeTimers(true);
+            sessionProbe.reset();
             clearPlaybackStartMaxBitrateForce('playback-state-change');
             // Playback is no longer starting either; leaving this armed would
             // keep the script interceptor engaged while the user browses.
@@ -356,7 +331,6 @@
             playbackTranscodeReasonsDiagnostic = 'none';
             playbackVideoStreamDiagnostic = 'none';
             webOSSubtitleRuntime.resetTimingState('playback-idle');
-            setCurrentPlaybackItemId(null, null);
             resetPlaybackVideoDelivery('playback-idle');
             setPlaybackDynamicRange('unknown', 'playback-idle');
         } else {
@@ -366,7 +340,7 @@
 
     function getDiagnosticsSnapshot() {
         return {
-            playbackState: playbackState,
+            playbackState: playback.state,
             playbackDynamicRange: playbackDynamicRange,
             playbackDynamicRangeReason: playbackDynamicRangeReason,
             hdrHlsStatus: webOSHdrHls.status(),
@@ -382,7 +356,7 @@
             hdrItemMetadataLastHint: hdrDetectionItemMetadataLastHint,
             hdrPlaybackUiLastHint: hdrDetectionPlaybackUiLastHint,
             pgsSubtitleDeliveryDiagnostic: pgsSubtitleDeliveryDiagnostic,
-            pgsSubtitleFetchDiagnostic: formatSubtitleRequest(),
+            pgsSubtitleFetchDiagnostic: webOSSubtitleFetch.format(),
             subtitleBurnInFixDiagnostic: playback.request && playback.request.burn || 'none',
             playbackTranscodeReasonsDiagnostic: playbackTranscodeReasonsDiagnostic,
             playbackVideoStreamDiagnostic: playbackVideoStreamDiagnostic,
@@ -802,20 +776,20 @@
     }
 
     function runPlaybackStartFallbackCheck(reason, generation) {
-        if (generation !== playbackStartFallbackGeneration || playbackState !== PlaybackState.PLAYING) {
+        if (generation !== playbackStartFallbackGeneration || playback.state !== PlaybackState.PLAYING) {
             return;
         }
 
-        var itemId = activePlaybackItemId();
+        var itemId = playback.activeItemId();
         var mediaSourceId = playback.sourceId;
         if (itemId) {
             var requestedItemId = itemId.toString();
             fetchDynamicRangeHintForItemId(requestedItemId, mediaSourceId).then(function (itemHint) {
-                if (generation !== playbackStartFallbackGeneration || playbackState !== PlaybackState.PLAYING) {
+                if (generation !== playbackStartFallbackGeneration || playback.state !== PlaybackState.PLAYING) {
                     return;
                 }
 
-                var activeItemId = activePlaybackItemId();
+                var activeItemId = playback.activeItemId();
                 if (!activeItemId || activeItemId.toString() !== requestedItemId || playback.sourceId !== mediaSourceId) {
                     return;
                 }
@@ -885,7 +859,7 @@
     }
 
     function shouldUseHdrUiInfoObserver() {
-        return playbackState === PlaybackState.PLAYING
+        return playback.state === PlaybackState.PLAYING
             && (playbackDynamicRange === 'unknown'
                 || (playbackDynamicRange === 'sdr' && Date.now() < hdrUiInfoCorrectionUntil));
     }
@@ -1143,364 +1117,20 @@
         return inFlight[cacheKey];
     }
 
-    function matchesPlayback(request, itemId, sourceId) {
-        return !!request && (!itemId || !request.itemId || request.itemId === itemId)
-            && (!sourceId || !request.sourceId || request.sourceId === sourceId);
-    }
-
     function setCurrentPlaybackItemId(itemId, sourceId, reason) {
-        var itemChanged = playback.itemId !== itemId;
-        // A sparse update can omit the source without switching versions.
-        if (!itemChanged && (!sourceId || playback.sourceId === sourceId)) return;
-
-        var switching = !!playback.itemId && (itemChanged || !!playback.sourceId);
-        playback.itemId = itemId;
-        playback.sourceId = sourceId;
-        if (!itemId) return;
-        if (!matchesPlayback(playback.request, itemId, sourceId)) {
-            playback.request = matchesPlayback(playback.prefetch, itemId, sourceId) ? playback.prefetch : null;
-            playback.prefetch = null;
-        }
-        if (switching) {
-            latestSubtitleRequest = null;
+        var change = playback.selectItem(itemId, sourceId);
+        if (!change) return;
+        if (change.switching) {
+            webOSSubtitleFetch.reset();
             mediaItemDynamicRangeInFlight = {};
-            clearPlaybackSessionProbeTimers(true);
-            if (playbackState === PlaybackState.PLAYING) schedulePlaybackStartFallbackChecks(reason);
+            sessionProbe.reset();
+            if (playback.state === PlaybackState.PLAYING) schedulePlaybackStartFallbackChecks(reason);
         }
-        if (itemChanged || switching) {
+        if (change.itemChanged || change.switching) {
             setPlaybackDynamicRange('unknown', reason);
             resetPlaybackVideoDelivery(reason);
             armHdrUiInfoCorrectionWindow(reason);
         }
-    }
-
-    // Classify on the path, the way isPlaybackInfoUrl already does. Testing the
-    // raw string meant '/Items/x/PlaybackInfo?next=/sessions' and any hash route
-    // ending in /sessions answered true here -- and the fetch wrapper checks this
-    // first, so such a PlaybackInfo request was parsed as a session list and never
-    // reached bitrate forcing, HDR detection or the burned-in subtitle patch.
-    function isPlaybackSessionsUrl(url) {
-        var pathname = webOSPlaybackInfoPatches.getUrlPathname(url).toLowerCase();
-        if (pathname.charAt(pathname.length - 1) === '/') {
-            pathname = pathname.substring(0, pathname.length - 1);
-        }
-        return pathname.substring(pathname.length - 9) === '/sessions';
-    }
-
-    function getPlaybackSessionDeviceId(transcodingUrl) {
-        var deviceId = webOSPlaybackInfoPatches.getQueryParameterValue(transcodingUrl, 'DeviceId')
-            || webOSPlaybackInfoPatches.getQueryParameterValue(transcodingUrl, 'deviceId');
-        if (!deviceId && window.AppInfo) {
-            deviceId = window.AppInfo.deviceId || window.AppInfo.DeviceId;
-        }
-        return deviceId ? deviceId.toString() : null;
-    }
-
-    function buildPlaybackSessionsUrl(playbackInfoUrl, deviceId) {
-        if (!playbackInfoUrl || typeof playbackInfoUrl !== 'string') {
-            return null;
-        }
-
-        var hashIndex = playbackInfoUrl.indexOf('#');
-        var withoutHash = hashIndex === -1 ? playbackInfoUrl : playbackInfoUrl.substring(0, hashIndex);
-        var queryIndex = withoutHash.indexOf('?');
-        var path = queryIndex === -1 ? withoutHash : withoutHash.substring(0, queryIndex);
-        var itemsIndex = path.toLowerCase().lastIndexOf('/items/');
-        if (itemsIndex === -1) {
-            return null;
-        }
-
-        var sessionUrl = path.substring(0, itemsIndex) + '/Sessions';
-        var query = [];
-        if (deviceId) {
-            query.push('DeviceId=' + encodeURIComponent(deviceId));
-        }
-
-        // Some older/custom Jellyfin Web builds authenticate API requests with
-        // an ApiKey/api_key query value instead of an Authorization header.
-        // Jellyfin 12 disables legacy `api_key` by default while still
-        // accepting `ApiKey` (accepted by Jellyfin 10.x too), so preserve only
-        // that credential under `ApiKey`.
-        var apiKey = webOSPlaybackInfoPatches.getQueryParameterValue(playbackInfoUrl, 'ApiKey')
-            || webOSPlaybackInfoPatches.getQueryParameterValue(playbackInfoUrl, 'api_key');
-        if (apiKey) {
-            query.push('ApiKey=' + encodeURIComponent(apiKey));
-        }
-        return sessionUrl + (query.length ? '?' + query.join('&') : '');
-    }
-
-    function createPlaybackSessionFetchInit(input, init) {
-        var inherited = buildFetchInitFromRequest(input, init);
-        var result = { method: 'GET' };
-        var keys = [
-            'headers',
-            'mode',
-            'credentials',
-            'cache',
-            'redirect',
-            'referrer',
-            'referrerPolicy',
-            'integrity'
-        ];
-        for (var i = 0; i < keys.length; i++) {
-            if (typeof inherited[keys[i]] !== 'undefined') {
-                result[keys[i]] = inherited[keys[i]];
-            }
-        }
-        return result;
-    }
-
-    function clearPlaybackSessionProbeTimers(clearProbe) {
-        playbackSessionProbeGeneration++;
-        stopPlaybackSessionTimers();
-        if (clearProbe) latestPlaybackSessionProbe = null;
-    }
-
-    function stopPlaybackSessionTimers() {
-        for (var i = 0; i < playbackSessionProbeTimers.length; i++) {
-            clearTimeout(playbackSessionProbeTimers[i]);
-        }
-        playbackSessionProbeTimers = [];
-    }
-
-    function getSessionObjectValue(value, names) {
-        if (!value || typeof value !== 'object') {
-            return null;
-        }
-        for (var i = 0; i < names.length; i++) {
-            if (Object.prototype.hasOwnProperty.call(value, names[i])) {
-                return value[names[i]];
-            }
-        }
-        return null;
-    }
-
-    function findCurrentPlaybackSession(payload, probe) {
-        var sessions = toArray(payload);
-        if (!sessions.length && payload && typeof payload === 'object') {
-            sessions = toArray(payload.Items || payload.items);
-        }
-
-        var expectedItemId = probe && probe.itemId
-            ? probe.itemId.toString()
-            : (activePlaybackItemId());
-        var expectedMediaSourceId = probe && probe.mediaSourceId
-            ? probe.mediaSourceId.toString()
-            : playback.sourceId;
-        var expectedDeviceId = probe && probe.deviceId
-            ? probe.deviceId.toString()
-            : getPlaybackSessionDeviceId(null);
-        var best = null;
-        var bestScore = -1;
-
-        for (var i = 0; i < sessions.length; i++) {
-            var session = sessions[i];
-            if (!session || typeof session !== 'object') {
-                continue;
-            }
-
-            var nowPlayingItem = session.NowPlayingItem || session.nowPlayingItem || {};
-            var sessionItemId = getSessionObjectValue(nowPlayingItem, ['Id', 'id']);
-            var sessionDeviceId = getSessionObjectValue(session, ['DeviceId', 'deviceId']);
-            var playState = session.PlayState || session.playState || {};
-            var sessionMediaSourceId = getSessionObjectValue(playState, ['MediaSourceId', 'mediaSourceId'])
-                || getSessionObjectValue(nowPlayingItem, ['MediaSourceId', 'mediaSourceId']);
-
-            if (expectedItemId && (!sessionItemId || sessionItemId.toString() !== expectedItemId)) {
-                continue;
-            }
-            if (expectedDeviceId && sessionDeviceId && sessionDeviceId.toString() !== expectedDeviceId) {
-                continue;
-            }
-            if (expectedMediaSourceId
-                && sessionMediaSourceId
-                && sessionMediaSourceId.toString() !== expectedMediaSourceId) {
-                continue;
-            }
-
-            var score = 0;
-            if (expectedItemId && sessionItemId && sessionItemId.toString() === expectedItemId) {
-                score += 8;
-            }
-            if (expectedDeviceId && sessionDeviceId && sessionDeviceId.toString() === expectedDeviceId) {
-                score += 4;
-            }
-            if (expectedMediaSourceId
-                && sessionMediaSourceId
-                && sessionMediaSourceId.toString() === expectedMediaSourceId) {
-                score += 2;
-            }
-            if (score > bestScore) {
-                best = session;
-                bestScore = score;
-            }
-        }
-
-        return best;
-    }
-
-    function beginSessionRead() {
-        return { generation: playbackSessionProbeGeneration, order: ++issuedSessionRead };
-    }
-
-    function isCurrentSessionRead(read) {
-        return read && playbackState === PlaybackState.PLAYING
-            && read.generation === playbackSessionProbeGeneration && read.order > appliedSessionRead;
-    }
-
-    function applyPlaybackSessionsPayload(payload, probe, reason, read) {
-        if (!isCurrentSessionRead(read)) {
-            return false;
-        }
-
-        var expectedItemId = probe && probe.itemId ? probe.itemId.toString() : null;
-        var activeItemId = activePlaybackItemId();
-        if (expectedItemId && activeItemId && expectedItemId !== activeItemId.toString()) {
-            return false;
-        }
-
-        var session = findCurrentPlaybackSession(payload, probe);
-        var delivery = webOSHdrDecisions.getPlaybackVideoDeliveryFromSession(session);
-        if (delivery === 'unknown') {
-            return false;
-        }
-        appliedSessionRead = read.order;
-
-        var transcodingInfo = session && (session.TranscodingInfo || session.transcodingInfo);
-        var hasVideoDirect = !!(transcodingInfo
-            && (Object.prototype.hasOwnProperty.call(transcodingInfo, 'IsVideoDirect')
-                || Object.prototype.hasOwnProperty.call(transcodingInfo, 'isVideoDirect')));
-        // Authoritative exactly when the probe is done: the running session has
-        // answered the question the probe was asking.
-        var settled = hasVideoDirect || delivery === 'directplay' || delivery === 'directstream';
-        setPlaybackVideoDelivery(delivery, (reason || 'sessions') + (hasVideoDirect ? '-is-video-direct' : '-play-method'), settled);
-        if (settled) {
-            // A newer request already in flight may still correct this verdict.
-            stopPlaybackSessionTimers();
-        }
-        return true;
-    }
-
-    function inspectPlaybackSessionsFetchResult(fetchResult, probe, reason) {
-        if (!fetchResult || typeof fetchResult.then !== 'function') {
-            return fetchResult;
-        }
-
-        // applyPlaybackSessionsPayload discards everything outside playback, and
-        // Jellyfin Web's dashboard and remote-control views poll /Sessions every
-        // few seconds with a payload that carries every session's NowPlayingItem
-        // and MediaStreams. Cloning and parsing that a second time only to throw
-        // it away is the most expensive no-op in the wrapper.
-        if (playbackState !== PlaybackState.PLAYING) {
-            return fetchResult;
-        }
-
-        var read = beginSessionRead();
-        return fetchResult.then(function (response) {
-            try {
-                if (isCurrentSessionRead(read) && response && typeof response.clone === 'function' && isSuccessfulResponseStatus(response)) {
-                    response.clone().json().then(function (payload) {
-                        try {
-                            applyPlaybackSessionsPayload(payload, probe, reason || 'sessions-fetch', read);
-                        } catch (error) {
-                            debugLog('Failed to apply Sessions payload:', error);
-                        }
-                    }, function () {
-                        // Ignore payload parse errors.
-                    });
-                }
-            } catch (error) {
-                debugLog('Failed to inspect Sessions response:', error);
-            }
-            return response;
-        });
-    }
-
-    function runPlaybackSessionFetchProbe(probe) {
-        if (!playbackSessionProbeFetch || !probe.url) {
-            return;
-        }
-        var inspected = inspectPlaybackSessionsFetchResult(
-            playbackSessionProbeFetch(probe.url, probe.fetchInit),
-            probe,
-            'sessions-probe'
-        );
-        if (inspected && typeof inspected.then === 'function') {
-            inspected.then(null, function (error) {
-                debugLog('Playback Sessions probe failed:', error);
-            });
-        }
-    }
-
-    function runPlaybackSessionProbe(probe, generation) {
-        if (!probe
-            || generation !== playbackSessionProbeGeneration
-            || playbackState !== PlaybackState.PLAYING
-            || latestPlaybackSessionProbe !== probe) {
-            return;
-        }
-
-        var apiClient = window.ApiClient;
-        if (apiClient && typeof apiClient.getSessions === 'function') {
-            try {
-                var read = beginSessionRead();
-                var sessionsRequest = apiClient.getSessions({ deviceId: probe.deviceId });
-                if (sessionsRequest && typeof sessionsRequest.then === 'function') {
-                    sessionsRequest.then(function (payload) {
-                        applyPlaybackSessionsPayload(payload, probe, 'sessions-api-client', read);
-                    }, function () {
-                        if (isCurrentSessionRead(read)) {
-                            runPlaybackSessionFetchProbe(probe);
-                        }
-                    });
-                    return;
-                }
-            } catch (error) {
-                debugLog('ApiClient.getSessions failed:', error);
-            }
-        }
-
-        runPlaybackSessionFetchProbe(probe);
-    }
-
-    function schedulePlaybackSessionProbes() {
-        clearPlaybackSessionProbeTimers(false);
-        if (playbackState !== PlaybackState.PLAYING
-            || !latestPlaybackSessionProbe
-            || !latestPlaybackSessionProbe.requiresRuntimeVerdict) {
-            return;
-        }
-
-        var probe = latestPlaybackSessionProbe;
-        var generation = playbackSessionProbeGeneration;
-        var delays = [750, 2500, 6000];
-        for (var i = 0; i < delays.length; i++) {
-            (function (delay) {
-                playbackSessionProbeTimers.push(setTimeout(function () {
-                    runPlaybackSessionProbe(probe, generation);
-                }, delay));
-            })(delays[i]);
-        }
-    }
-
-    function rememberPlaybackSessionProbe(context, info) {
-        var deviceId = getPlaybackSessionDeviceId(info.transcodingUrl);
-        var videoDelivery = info.delivery;
-        latestPlaybackSessionProbe = {
-            itemId: playback.itemId,
-            mediaSourceId: playback.sourceId,
-            deviceId: deviceId,
-            url: buildPlaybackSessionsUrl(context.url, deviceId),
-            fetchInit: context.sessionFetchInit || { method: 'GET' },
-            // Also re-probe when the new prediction contradicts what the
-            // running session last reported: the prediction no longer wins, so
-            // the session has to be re-read for the verdict to move at all.
-            requiresRuntimeVerdict: videoDelivery === 'transcode'
-                || videoDelivery === 'unknown'
-                || (playbackVideoDeliveryAuthoritative && playbackVideoDelivery !== videoDelivery)
-        };
-
-        schedulePlaybackSessionProbes();
     }
 
     function hasStoredConcreteQualitySelection() {
@@ -1580,934 +1210,38 @@
         });
     }
 
-    function createPlaybackInfoRequestContext(url) {
-        var request = {
-            itemId: webOSPlaybackInfoPatches.extractItemIdFromPlaybackInfoUrl(url),
-            sourceId: webOSPlaybackInfoPatches.getQueryParameterValue(url, 'MediaSourceId'),
-            url: url,
-            sessionFetchInit: null,
-            pending: null
-        };
-        if (playbackState === PlaybackState.PLAYING && !matchesPlayback(request, playback.itemId, playback.sourceId)) {
-            // Requesting the next episode must not cancel the active HLS probe.
-            playback.prefetch = request;
-        } else {
-            // The picker can query two candidates before telling us which
-            // one it selected. Keep a completed alternative for that event.
-            if (playbackState !== PlaybackState.PLAYING && playback.request && playback.request.pending
-                && !matchesPlayback(playback.request, request.itemId, request.sourceId)) {
-                playback.prefetch = playback.request;
-            } else if (matchesPlayback(playback.prefetch, request.itemId, request.sourceId)) {
-                playback.prefetch = null;
-            }
-            if (playbackState === PlaybackState.PLAYING && !request.sourceId) request.sourceId = playback.sourceId;
-            playback.request = request;
-        }
-        return request;
-    }
-
-    function activePlaybackItemId() {
-        return playback.itemId || (playback.request && playback.request.itemId);
-    }
-
     function applyPendingPlaybackInfo() {
         var request = playback.request;
-        if (playbackState !== PlaybackState.PLAYING || !request || !request.pending) return;
-        var info = request.pending;
-        request.pending = null;
+        var info = playback.takePending();
+        if (!info) return;
         if (request.itemId) setCurrentPlaybackItemId(request.itemId, request.sourceId, 'playbackinfo');
         pgsSubtitleDeliveryDiagnostic = info.pgs;
         playbackTranscodeReasonsDiagnostic = info.reasons;
         playbackVideoStreamDiagnostic = info.video;
         hdrDetectionPlaybackInfoLastHint = info.hint;
         hdrDetectionPlaybackInfoCount++;
-        rememberPlaybackSessionProbe(request, info);
+        sessionProbe.schedule(request, info, playbackVideoDeliveryAuthoritative && playbackVideoDelivery);
         setPlaybackVideoDelivery(info.delivery, info.reason);
         if (info.hint !== 'unknown') setPlaybackDynamicRange(info.hint, info.reason);
     }
 
-    function isSubtitleMediaStream(stream) {
-        if (webOSMediaStreams.hasDeclaredStreamType(stream)) {
-            return webOSMediaStreams.isSubtitleMediaStream(stream);
-        }
-
-        // Diagnostics only: when a stream declares no type at all, a recognised
-        // subtitle codec is still a usable signal here. The shared predicate
-        // deliberately stops at "did not say", so this extra step stays local
-        // rather than changing what the playback decisions classify.
-        return !!getClientRenderableSubtitleFormat(stream);
-    }
-
-    function getClientRenderableSubtitleFormat(stream) {
-        if (!stream || typeof stream !== 'object') {
-            return null;
-        }
-
-        var codec = stream.Codec || stream.codec || stream.Format || stream.format || '';
-        codec = codec.toString().toLowerCase();
-        if (codec === 'ass' || codec === 'ssa') {
-            return codec;
-        }
-
-        if (codec === 'pgssub' || codec === 'pgs' || codec === 'hdmv_pgs_subtitle') {
-            return 'pgssub';
-        }
-
-        if (codec === 'vobsub' || codec === 'dvdsub' || codec === 'dvd_subtitle') {
-            return 'vobsub';
-        }
-
-        return null;
-    }
-
-    function getVideoStreamDiagnostic(payload, mediaSourceId) {
-        // VideoProfileNotSupported and friends are decided from these exact
-        // fields, so print them next to the reason instead of guessing.
-        var selectedSource = webOSHdrDecisions.getSelectedPlaybackInfoMediaSource(payload, mediaSourceId);
-        if (!selectedSource) {
-            return 'none';
-        }
-
-        var streams = toArray(selectedSource.MediaStreams || selectedSource.mediaStreams);
-        for (var i = 0; i < streams.length; i++) {
-            var stream = streams[i];
-            if (!webOSMediaStreams.isVideoMediaStream(stream)) {
-                continue;
-            }
-
-            var parts = [(stream.Codec || stream.codec || '?').toString()];
-            parts.push((stream.Profile || stream.profile || '?').toString());
-            var bitDepth = stream.BitDepth || stream.bitDepth;
-            parts.push(bitDepth ? bitDepth.toString() + 'bit' : '?bit');
-            var level = stream.Level || stream.level;
-            parts.push(level ? 'L' + level.toString() : 'L?');
-            return parts.join('/');
-        }
-
-        return 'novideo';
-    }
-
-    function getTranscodeReasonsDiagnostic(payload, mediaSourceId) {
-        // Jellyfin puts the decision it actually made in the transcoding URL, so
-        // this is the authoritative answer to "why is this transcoding".
-        var selectedSource = webOSHdrDecisions.getSelectedPlaybackInfoMediaSource(payload, mediaSourceId);
-        if (!selectedSource) {
-            return 'none';
-        }
-
-        var transcodingUrl = selectedSource.TranscodingUrl || selectedSource.transcodingUrl;
-        if (!transcodingUrl) {
-            return 'direct';
-        }
-
-        var reasons = webOSPlaybackInfoPatches.getQueryParameterValue(transcodingUrl, 'TranscodeReasons');
-        return reasons || 'unlisted';
-    }
-
-    function formatBitmapSubtitleDeliverySummary(stream) {
-        var method = (stream.DeliveryMethod || stream.deliveryMethod || '?').toString();
-        var flags = [];
-        if (stream.DeliveryUrl || stream.deliveryUrl) {
-            flags.push('u');
-        }
-        if (stream.SupportsExternalStream || stream.supportsExternalStream) {
-            flags.push('x');
-        }
-        if (stream.IsExternal || stream.isExternal) {
-            flags.push('e');
-        }
-        return method + (flags.length ? '/' + flags.join('') : '');
-    }
-
-    function getPgsSubtitleDeliveryDiagnostic(payload, mediaSourceId) {
-        if (!payload || typeof payload !== 'object') {
-            return 'none';
-        }
-
-        var selectedSource = webOSHdrDecisions.getSelectedPlaybackInfoMediaSource(payload, mediaSourceId);
-        if (!selectedSource) {
-            return 'none';
-        }
-
-        var streams = toArray(selectedSource.MediaStreams || selectedSource.mediaStreams);
-        var pgsCount = 0;
-        var summary = 'no-pgs';
-        var vobSubCount = 0;
-        var vobSubSummary = '';
-        for (var j = 0; j < streams.length; j++) {
-            var stream = streams[j];
-            if (!stream) {
-                continue;
-            }
-            if (!isSubtitleMediaStream(stream)) {
-                continue;
-            }
-            var subtitleFormat = getClientRenderableSubtitleFormat(stream);
-            if (subtitleFormat === 'pgssub') {
-                pgsCount++;
-                if (pgsCount === 1) {
-                    summary = formatBitmapSubtitleDeliverySummary(stream);
-                }
-                continue;
-            }
-            if (subtitleFormat === 'vobsub') {
-                vobSubCount++;
-                if (vobSubCount === 1) {
-                    vobSubSummary = 'vobsub:' + formatBitmapSubtitleDeliverySummary(stream);
-                }
-            }
-        }
-
-        if (pgsCount > 1) {
-            summary += ' x' + pgsCount.toString();
-        } else if (!pgsCount && vobSubCount > 0) {
-            summary = vobSubCount > 1 ? vobSubSummary + ' x' + vobSubCount.toString() : vobSubSummary;
-        }
-
-        return summary;
-    }
-
-    function applyDynamicRangeFromPlaybackInfo(payload, request, reason) {
-        if (!request || (request !== playback.request && request !== playback.prefetch)) return;
-        var id = webOSHdrDecisions.getSelectedMediaSourceId(payload) || request.sourceId;
-        if (!id && playback.itemId === request.itemId) id = playback.sourceId;
-        request.sourceId = id;
-        var source = webOSHdrDecisions.getSelectedPlaybackInfoMediaSource(payload, id);
-        // Keep only a compact decision until fullscreen or a matching
-        // media-session update. Never retain the full MediaStreams payload.
-        request.pending = {
-            reason: reason,
-            hint: webOSHdrDecisions.getDynamicRangeHintFromPlaybackInfoPayload(payload, id),
-            delivery: webOSHdrDecisions.getPlaybackVideoDeliveryFromPlaybackInfoPayload(payload, id),
-            transcodingUrl: source && (source.TranscodingUrl || source.transcodingUrl),
-            pgs: getPgsSubtitleDeliveryDiagnostic(payload, id),
-            reasons: getTranscodeReasonsDiagnostic(payload, id),
-            video: getVideoStreamDiagnostic(payload, id)
-        };
-        if (request !== playback.request) return;
-        if (playbackState === PlaybackState.PLAYING && !matchesPlayback(request, playback.itemId, playback.sourceId)) {
-            playback.prefetch = request;
-            playback.request = null;
-            return;
-        }
-        applyPendingPlaybackInfo();
-    }
-
-    function isSubtitleDeliveryUrl(url) {
-        return webOSPlaybackInfoPatches.getUrlPathname(url).toLowerCase().indexOf('/subtitles/') !== -1;
-    }
-
-    function beginSubtitleRequest(url) {
-        // Only the most recently started request can update the overlay.
-        // Retain neither the query string nor the response/renderer.
-        var path = webOSPlaybackInfoPatches.getUrlPathname(url);
-        var videos = path.toLowerCase().indexOf('/videos/');
-        latestSubtitleRequest = {
-            path: videos === -1 ? path : path.substring(videos),
-            started: Date.now(),
-            received: null,
-            status: null,
-            bytes: -1,
-            detail: ''
-        };
-        return latestSubtitleRequest;
-    }
-
-    function formatSubtitleRequest() {
-        var request = latestSubtitleRequest;
-        if (!request) return 'none';
-        var wait = Math.max(0, (request.received === null ? Date.now() : request.received) - request.started);
-        var parts = [];
-        if (!request.status) {
-            parts.push('waiting', Math.floor(wait / 1000) + 's');
-        } else {
-            parts.push(request.status);
-            if (request.bytes >= 0) parts.push(request.bytes + 'b');
-            parts.push('wait=' + wait + 'ms');
-        }
-        parts.push(request.path);
-        if (request.detail) parts.push('| ' + request.detail);
-        return parts.join(' ');
-    }
-
-    function recordSubtitleError(request, text) {
-        if (request !== latestSubtitleRequest || !text) return;
-        request.detail = text.replace(/\s+/g, ' ').replace(/[?#]\S*/g, '').substring(0, 80);
-    }
-
-    function inspectSubtitleFetchResult(fetchResult, request) {
-        if (!fetchResult || typeof fetchResult.then !== 'function') return fetchResult;
-        return fetchResult.then(function (response) {
-            if (request !== latestSubtitleRequest) return response;
-            request.received = Date.now();
-            request.status = response && response.status || 'err';
-            try {
-                if (response && response.headers && typeof response.headers.get === 'function') {
-                    request.bytes = parseInt(response.headers.get('Content-Length'), 10);
-                }
-                if (request.status >= 400 && typeof response.clone === 'function') {
-                    response.clone().text().then(function (text) {
-                        recordSubtitleError(request, text);
-                    }, function () { /* The error body is optional. */ });
-                }
-            } catch (error) {
-                debugLog('Failed to inspect subtitle fetch response:', error);
-            }
-            return response;
-        }, function (error) {
-            request.received = Date.now();
-            request.status = error && error.name === 'AbortError' ? 'cancelled' : 'err';
-            throw error;
-        });
-    }
-
-    function inspectSubtitleXhrResponse(xhr) {
-        var request = xhr.__webOsSubtitleRequest;
-        if (!request || request !== latestSubtitleRequest) return;
-        if (request.received === null) request.received = Date.now();
-        if (request.status === 'cancelled') return;
-        request.status = xhr.status || 'err';
-        try {
-            var response = xhr.response;
-            if (response && typeof response.byteLength === 'number') {
-                request.bytes = response.byteLength;
-            } else if (response && typeof response.size === 'number') {
-                request.bytes = response.size;
-            } else if (typeof xhr.responseText === 'string') {
-                request.bytes = xhr.responseText.length;
-                if (xhr.status >= 400) recordSubtitleError(request, xhr.responseText);
-            }
-        } catch (error) { /* Some binary responses have no readable length. */ }
-    }
-
-    function patchBurnedInSubtitleDelivery(payload, source, request) {
-        // The returned TranscodingUrl is the only honest signal here: a server
-        // that can burn the subtitle in announces it (10.10+ MediaInfoHelper
-        // appends `&alwaysBurnInSubtitleWhenTranscoding=true`), and a server
-        // that does not announce it cannot burn it in either, so there is
-        // nothing to de-duplicate. Reading the localStorage setting instead
-        // would force Encode on those servers and leave no subtitle at all.
-        var burnInFromResponse = webOSPlaybackInfoPatches.hasAlwaysBurnInSubtitleTranscodingUrl(payload);
-        if (!burnInFromResponse) {
-            request.burn = 'off';
-            return false;
-        }
-
-        var changed = webOSPlaybackInfoPatches.patchBurnedInSubtitleDelivery(payload, {
-            source: source,
-            debugLog: debugLog
-        });
-        request.burn = (changed ? 'on/fixed:' : 'on/skip:') + source;
-        return changed;
-    }
-
-    function rebuildPlaybackInfoResponse(response, payload) {
-        // Response bodies are one-shot, so a patched payload has to be handed
-        // back as a fresh Response. Status and headers are carried over so the
-        // api client still sees the original result.
-        try {
-            if (typeof window.Response !== 'function') {
-                return response;
-            }
-
-            var headers = response.headers;
-            if (typeof window.Headers === 'function') {
-                // The rewritten body has its own length; a copied Content-Length
-                // would describe the server's original payload.
-                headers = new window.Headers(response.headers);
-                headers['delete']('content-length');
-            }
-
-            return new window.Response(JSON.stringify(payload), {
-                status: response.status,
-                statusText: response.statusText,
-                headers: headers
-            });
-        } catch (error) {
-            debugLog('Failed to rebuild patched PlaybackInfo response:', error);
-            return response;
-        }
-    }
-
-    // Same gate the XHR path has always applied. A status of 0 means "no status
-    // to judge" (an opaque or not-yet-populated response) and is let through
-    // there too.
-    function isSuccessfulResponseStatus(response) {
-        var status = response && typeof response.status === 'number' ? response.status : 0;
-        return !status || (status >= 200 && status < 300);
-    }
-
-    function inspectPlaybackInfoFetchResult(fetchResult, url, context) {
-        if (!webOSPlaybackInfoPatches.isPlaybackInfoUrl(url) || !fetchResult || typeof fetchResult.then !== 'function') {
-            return fetchResult;
-        }
-
-        return fetchResult.then(function (response) {
-            // An error body still parses as JSON -- ProblemDetails does -- and
-            // used to be fed to the state machine as if it described the
-            // playback: a 500 could set the current item, record an unknown
-            // delivery and arm a Sessions probe. The XHR twin stops here.
-            if (!response || typeof response.clone !== 'function' || !isSuccessfulResponseStatus(response)) {
-                return response;
-            }
-
-            var clone;
-            try {
-                clone = response.clone();
-            } catch (error) {
-                debugLog('Failed to clone PlaybackInfo response:', error);
-                return response;
-            }
-
-            return clone.json().then(function (payload) {
-                // Everything here is the fork's own bookkeeping and must never
-                // reject the promise Jellyfin Web is awaiting for this request.
-                // The outer try only ever covered the synchronous clone(), so a
-                // throw in the inspection turned a correct server response into
-                // a playback error. The XHR twin wraps the identical calls.
-                try {
-                    applyDynamicRangeFromPlaybackInfo(payload, context, 'playbackinfo-fetch');
-                    return patchBurnedInSubtitleDelivery(payload, 'fetch', context)
-                        ? rebuildPlaybackInfoResponse(response, payload)
-                        : response;
-                } catch (error) {
-                    debugLog('Failed to inspect fetch PlaybackInfo response:', error);
-                    return response;
-                }
-            }, function () {
-                // Ignore payload parse errors.
-                return response;
-            });
-        });
-    }
-
-    function getXhrResponseTypeName(xhr) {
-        try {
-            return (xhr.responseType || '').toString();
-        } catch (error) {
-            return '';
-        }
-    }
-
-    function readPlaybackInfoXhrPayload(xhr) {
-        var responseType = getXhrResponseTypeName(xhr);
-        if (responseType === 'json') {
-            var jsonResponse = null;
-            try {
-                jsonResponse = xhr.response;
-            } catch (error) {
-                jsonResponse = null;
-            }
-            return jsonResponse && typeof jsonResponse === 'object'
-                ? { payload: jsonResponse, live: true }
-                : null;
-        }
-
-        if (responseType !== '' && responseType !== 'text') {
-            return null;
-        }
-
-        var responseText = '';
-        try {
-            responseText = xhr.responseText || '';
-        } catch (error) {
-            responseText = '';
-        }
-        if (!responseText) {
-            return null;
-        }
-
-        try {
-            return { payload: JSON.parse(responseText), live: false };
-        } catch (error) {
-            return null;
-        }
-    }
-
-    function shadowXhrTextResponse(xhr, text) {
-        // An XHR body cannot be replaced, so the rewritten JSON is exposed by
-        // shadowing the prototype getters with own properties on the instance.
-        // They are removed again on the next open() so a reused XHR cannot
-        // serve a stale body.
-        var descriptor = {
-            configurable: true,
-            enumerable: false,
-            get: function () {
-                return text;
-            }
-        };
-
-        Object.defineProperty(xhr, 'responseText', descriptor);
-        xhr.__webOsPlaybackInfoShadowedText = true;
-
-        var responseType = getXhrResponseTypeName(xhr);
-        if (responseType === '' || responseType === 'text') {
-            Object.defineProperty(xhr, 'response', descriptor);
-            xhr.__webOsPlaybackInfoShadowedResponse = true;
-        }
-    }
-
-    function clearXhrResponseShadow(xhr) {
-        try {
-            if (xhr.__webOsPlaybackInfoShadowedText) {
-                delete xhr.responseText;
-                xhr.__webOsPlaybackInfoShadowedText = false;
-            }
-            if (xhr.__webOsPlaybackInfoShadowedResponse) {
-                delete xhr.response;
-                xhr.__webOsPlaybackInfoShadowedResponse = false;
-            }
-        } catch (error) {
-            debugLog('Failed to clear patched XHR PlaybackInfo response:', error);
-        }
-    }
-
-    function patchPlaybackInfoXhrResponseBody(xhr) {
-        try {
-            if (xhr.__webOsPlaybackInfoBurnInHandled) {
-                return;
-            }
-            if (xhr.status && (xhr.status < 200 || xhr.status >= 300)) {
-                return;
-            }
-
-            var read = readPlaybackInfoXhrPayload(xhr);
-            if (!read) {
-                return;
-            }
-
-            xhr.__webOsPlaybackInfoBurnInHandled = true;
-            if (!patchBurnedInSubtitleDelivery(read.payload, 'xhr', xhr.__webOsPlaybackInfoContext)) {
-                return;
-            }
-            if (read.live) {
-                // responseType=json hands out the parsed object itself, so the
-                // in-place edit is already what Jellyfin Web reads.
-                return;
-            }
-
-            shadowXhrTextResponse(xhr, JSON.stringify(read.payload));
-        } catch (error) {
-            debugLog('Failed to patch XHR PlaybackInfo response:', error);
-        }
-    }
-
-    function handlePlaybackInfoXhrReadyStateChange(xhr) {
-        // readystatechange(DONE) is dispatched before load/loadend, and this
-        // listener is registered from open(), so it runs before any handler the
-        // api client assigns afterwards. That is the only window in which the
-        // response body can still be corrected.
-        if (!xhr || xhr.readyState !== 4 || !webOSPlaybackInfoPatches.isPlaybackInfoUrl(xhr.__webOsPlaybackInfoUrl)) {
-            return;
-        }
-
-        inspectPlaybackInfoXhrResponse(xhr);
-        patchPlaybackInfoXhrResponseBody(xhr);
-    }
-
-    function inspectPlaybackInfoXhrResponse(xhr) {
-        try {
-            if (!xhr || !webOSPlaybackInfoPatches.isPlaybackInfoUrl(xhr.__webOsPlaybackInfoUrl)) {
-                return;
-            }
-            if (xhr.__webOsPlaybackInfoInspected) {
-                return;
-            }
-            if (xhr.status && (xhr.status < 200 || xhr.status >= 300)) {
-                return;
-            }
-
-            // Read before patchPlaybackInfoXhrResponseBody rewrites delivery
-            // methods, so the diagnostics keep reporting what the server sent.
-            var read = readPlaybackInfoXhrPayload(xhr);
-            if (!read) {
-                return;
-            }
-
-            xhr.__webOsPlaybackInfoInspected = true;
-            applyDynamicRangeFromPlaybackInfo(read.payload, xhr.__webOsPlaybackInfoContext, 'playbackinfo-xhr');
-        } catch (error) {
-            // Ignore JSON parse errors.
-        }
-    }
-
-    function inspectPlaybackSessionsXhrResponse(xhr) {
-        try {
-            if (!xhr || !xhr.__webOsPlaybackSessionsUrl || !isCurrentSessionRead(xhr.__webOsSessionRead)) {
-                return;
-            }
-            if (xhr.status && (xhr.status < 200 || xhr.status >= 300)) {
-                return;
-            }
-            var read = readPlaybackInfoXhrPayload(xhr);
-            if (read) {
-                applyPlaybackSessionsPayload(read.payload, null, 'sessions-existing-xhr', xhr.__webOsSessionRead);
-            }
-        } catch (error) {
-            debugLog('Failed to inspect XHR Sessions response:', error);
-        }
-    }
-
-    function isFetchRequest(input) {
-        return typeof window.Request !== 'undefined' && input instanceof window.Request;
-    }
-
-    function initHasBody(init) {
-        return !!(init && typeof init === 'object' && Object.prototype.hasOwnProperty.call(init, 'body'));
-    }
-
-    function getFetchMethod(input, init) {
-        if (init && init.method) {
-            return init.method.toString().toUpperCase();
-        }
-        if (isFetchRequest(input) && input.method) {
-            return input.method.toString().toUpperCase();
-        }
-        return 'GET';
-    }
-
-    function copyRequestInitValue(target, source, key) {
-        if (typeof target[key] === 'undefined' && typeof source[key] !== 'undefined') {
-            target[key] = source[key];
-        }
-    }
-
-    function buildFetchInitFromRequest(request, init) {
-        var nextInit = init && typeof init === 'object' ? cloneShallowObject(init) : {};
-        if (!isFetchRequest(request)) {
-            return nextInit;
-        }
-
-        copyRequestInitValue(nextInit, request, 'method');
-        copyRequestInitValue(nextInit, request, 'headers');
-        copyRequestInitValue(nextInit, request, 'mode');
-        copyRequestInitValue(nextInit, request, 'credentials');
-        copyRequestInitValue(nextInit, request, 'cache');
-        copyRequestInitValue(nextInit, request, 'redirect');
-        copyRequestInitValue(nextInit, request, 'referrer');
-        copyRequestInitValue(nextInit, request, 'referrerPolicy');
-        copyRequestInitValue(nextInit, request, 'integrity');
-        copyRequestInitValue(nextInit, request, 'keepalive');
-        copyRequestInitValue(nextInit, request, 'signal');
-        return nextInit;
-    }
-
-    function createFetchRequestFromPatchedBody(input, init, url, targetBitrate) {
-        if (!isFetchRequest(input) || initHasBody(init)) {
-            return null;
-        }
-
-        var method = getFetchMethod(input, init);
-        if (method === 'GET' || method === 'HEAD') {
-            return null;
-        }
-
-        if (input.bodyUsed || typeof input.clone !== 'function') {
-            return null;
-        }
-
-        var clonedRequest;
-        try {
-            clonedRequest = input.clone();
-        } catch (error) {
-            return null;
-        }
-
-        if (!clonedRequest || typeof clonedRequest.text !== 'function') {
-            return null;
-        }
-
-        return clonedRequest.text().then(function (bodyText) {
-            var nextInit = buildFetchInitFromRequest(input, init);
-            nextInit.body = enforcePlaybackInfoMaxBitrateBody(bodyText, targetBitrate, 'fetch-request');
-            return new window.Request(url, nextInit);
-        }, function () {
-            return null;
-        });
-    }
-
     function initPlaybackInfoInterception() {
-        if (playbackInfoInterceptionInitialized) {
-            return;
-        }
-        playbackInfoInterceptionInitialized = true;
-
-        if (window.fetch) {
-            var originalFetch = window.fetch;
-            playbackSessionProbeFetch = function (url, init) {
-                return originalFetch.call(window, url, init);
-            };
-            // fetch() accepts a string, a Request (which carries .url) or a URL
-            // (which carries .href and has no .url). Only the first two were
-            // recognised, so fetch(new URL(...)) resolved to '' and bypassed
-            // bitrate forcing, the burned-in subtitle patch, HDR detection and
-            // the Sessions probe. XMLHttpRequest.open() has always stringified
-            // its argument, so the two transports disagreed.
-            function getFetchRequestUrl(input) {
-                if (typeof input === 'string') {
-                    return input;
-                }
-                if (!input) {
-                    return '';
-                }
-                if (typeof input.url === 'string') {
-                    return input.url;
-                }
-                if (typeof input.href === 'string') {
-                    return input.href;
-                }
-                return '';
-            }
-
-            window.fetch = function () {
-                var fetchThis = this;
-                var input = arguments.length ? arguments[0] : null;
-                var init = arguments.length > 1 ? arguments[1] : null;
-                var hasInitArgument = arguments.length > 1;
-                var url = '';
-                try {
-                    url = getFetchRequestUrl(input);
-                } catch (error) {
-                    url = '';
-                }
-
-                if (isPlaybackSessionsUrl(url)) {
-                    return inspectPlaybackSessionsFetchResult(
-                        originalFetch.apply(fetchThis, arguments),
-                        null,
-                        'sessions-existing-fetch'
-                    );
-                }
-
-                if (isSubtitleDeliveryUrl(url)) {
-                    var subtitle = beginSubtitleRequest(url);
-                    return inspectSubtitleFetchResult(originalFetch.apply(fetchThis, arguments), subtitle);
-                }
-
-                if (webOSPlaybackInfoPatches.isPlaybackInfoUrl(url)) {
-                    return handlePlaybackInfoFetch(fetchThis, input, init, hasInitArgument, url);
-                }
-
-                // Not a PlaybackInfo request: pass it through untouched. This
-                // used to fall through to the same call as the PlaybackInfo
-                // branch, reading a `var` declared inside that branch and so
-                // always undefined here -- harmless only because the callee
-                // re-checked the URL.
-                return originalFetch.apply(fetchThis, arguments);
-            };
-
-            // Rebuilding a Request around a rewritten URL is needed on both the
-            // sync and the async path, and the block was duplicated verbatim.
-            function rebuildRequestInput(nextInput, input, rewrittenUrl, urlWasRewritten) {
-                if (!urlWasRewritten
-                    || typeof window.Request === 'undefined'
-                    || !(input instanceof window.Request)
-                    || nextInput !== input) {
-                    return nextInput;
-                }
-
-                try {
-                    return new window.Request(rewrittenUrl, input);
-                } catch (requestError) {
-                    return rewrittenUrl;
-                }
-            }
-
-            function buildFetchArgs(nextInput, nextInit, hasInitArgument) {
-                var args = [nextInput];
-                if (hasInitArgument || nextInit) {
-                    args.push(nextInit);
-                }
-                return args;
-            }
-
-            function handlePlaybackInfoFetch(fetchThis, input, init, hasInitArgument, url) {
-                var enforcedFetchBitrate = applyPlaybackInfoMaxBitrateUrlAndArmForce(url, 'fetch');
-                var responseUrl = enforcedFetchBitrate.url;
-                var urlWasRewritten = responseUrl !== url;
-                var nextInput = input;
-                var nextInit = init;
-                var playbackInfoContext = createPlaybackInfoRequestContext(responseUrl);
-                playbackInfoContext.sessionFetchInit = createPlaybackSessionFetchInit(input, init);
-
-                if (urlWasRewritten) {
-                    // A Request object keeps its identity here and is rebuilt
-                    // later, once it is known whether the body was patched.
-                    if (typeof window.Request === 'undefined' || !(input instanceof window.Request)) {
-                        nextInput = responseUrl;
-                    }
-                }
-
-                if (nextInit && typeof nextInit === 'object' && initHasBody(nextInit)) {
-                    nextInit = cloneShallowObject(nextInit);
-                    nextInit.body = enforcePlaybackInfoMaxBitrateBody(nextInit.body, enforcedFetchBitrate.targetBitrate, 'fetch');
-                }
-
-                var patchedRequestPromise = createFetchRequestFromPatchedBody(
-                    input,
-                    nextInit,
-                    responseUrl,
-                    enforcedFetchBitrate.targetBitrate
-                );
-
-                if (patchedRequestPromise) {
-                    return patchedRequestPromise.then(function (patchedRequest) {
-                        var asyncRequestArgs = patchedRequest
-                            ? [patchedRequest]
-                            : buildFetchArgs(
-                                rebuildRequestInput(nextInput, input, responseUrl, urlWasRewritten),
-                                nextInit,
-                                hasInitArgument
-                            );
-                        return inspectPlaybackInfoFetchResult(
-                            originalFetch.apply(fetchThis, asyncRequestArgs),
-                            responseUrl,
-                            playbackInfoContext
-                        );
-                    });
-                }
-
-                return inspectPlaybackInfoFetchResult(
-                    originalFetch.apply(fetchThis, buildFetchArgs(
-                        rebuildRequestInput(nextInput, input, responseUrl, urlWasRewritten),
-                        nextInit,
-                        hasInitArgument
-                    )),
-                    responseUrl,
-                    playbackInfoContext
-                );
-            }
-        }
-
-        if (window.XMLHttpRequest && window.XMLHttpRequest.prototype) {
-            var xhrProto = window.XMLHttpRequest.prototype;
-            if (!xhrProto.__webOsPlaybackInfoHooked) {
-                xhrProto.__webOsPlaybackInfoHooked = true;
-                var originalXhrOpen = xhrProto.open;
-                var originalXhrSend = xhrProto.send;
-                var originalXhrSetRequestHeader = xhrProto.setRequestHeader;
-
-                xhrProto.open = function () {
-                    var requestUrl = '';
-                    try {
-                        requestUrl = arguments.length > 1 ? (arguments[1] || '').toString() : '';
-                    } catch (error) {
-                        requestUrl = '';
-                    }
-
-                    var openArgs = arguments;
-                    clearXhrResponseShadow(this);
-                    this.__webOsPlaybackInfoInspected = false;
-                    this.__webOsPlaybackInfoBurnInHandled = false;
-                    this.__webOsPlaybackInfoHeaders = {};
-                    if (webOSPlaybackInfoPatches.isPlaybackInfoUrl(requestUrl)) {
-                        var enforcedXhrBitrate = applyPlaybackInfoMaxBitrateUrlAndArmForce(requestUrl, 'xhr');
-                        requestUrl = enforcedXhrBitrate.url;
-                        this.__webOsPlaybackInfoMaxBitrate = enforcedXhrBitrate.targetBitrate;
-                        this.__webOsPlaybackInfoContext = createPlaybackInfoRequestContext(requestUrl);
-                        this.__webOsPlaybackInfoContext.sessionFetchInit = {
-                            method: 'GET',
-                            headers: this.__webOsPlaybackInfoHeaders
-                        };
-
-                        // Registered here, not in send(), so this listener is
-                        // ahead of the onreadystatechange/onloadend handler the
-                        // api client assigns between open() and send().
-                        if (!this.__webOsPlaybackInfoReadyStateHooked && this.addEventListener) {
-                            this.__webOsPlaybackInfoReadyStateHooked = true;
-                            this.addEventListener('readystatechange', function () {
-                                handlePlaybackInfoXhrReadyStateChange(this);
-                            });
-                        }
-
-                        var argsCopy = [];
-                        for (var i = 0; i < arguments.length; i++) {
-                            argsCopy[i] = arguments[i];
-                        }
-                        if (argsCopy.length > 1) {
-                            argsCopy[1] = requestUrl;
-                        }
-                        openArgs = argsCopy;
-                    } else {
-                        this.__webOsPlaybackInfoMaxBitrate = 0;
-                        this.__webOsPlaybackInfoContext = null;
-                    }
-
-                    this.__webOsPlaybackInfoUrl = requestUrl;
-                    this.__webOsPlaybackSessionsUrl = isPlaybackSessionsUrl(requestUrl) ? requestUrl : null;
-                    // Classified once here rather than re-derived from the URL
-                    // in setRequestHeader (called per header) and send().
-                    this.__webOsIsPlaybackInfo = webOSPlaybackInfoPatches.isPlaybackInfoUrl(requestUrl);
-                    this.__webOsSubtitleRequest = null;
-                    this.__webOsSubtitleUrl = isSubtitleDeliveryUrl(requestUrl) ? requestUrl : null;
-                    return originalXhrOpen.apply(this, openArgs);
-                };
-
-                if (originalXhrSetRequestHeader) {
-                    xhrProto.setRequestHeader = function (name, value) {
-                        if (this.__webOsIsPlaybackInfo && this.__webOsPlaybackInfoHeaders) {
-                            var normalizedName = name ? name.toString() : '';
-                            if (normalizedName) {
-                                this.__webOsPlaybackInfoHeaders[normalizedName] = value;
-                            }
-                        }
-                        return originalXhrSetRequestHeader.apply(this, arguments);
-                    };
-                }
-
-                xhrProto.send = function () {
-                    var sendArgs = arguments;
-                    if (this.__webOsIsPlaybackInfo && arguments.length) {
-                        var sendArgsCopy = [];
-                        for (var i = 0; i < arguments.length; i++) {
-                            sendArgsCopy[i] = arguments[i];
-                        }
-                        sendArgsCopy[0] = enforcePlaybackInfoMaxBitrateBody(sendArgsCopy[0], this.__webOsPlaybackInfoMaxBitrate, 'xhr');
-                        sendArgs = sendArgsCopy;
-                    }
-
-                    if (this.__webOsSubtitleUrl) {
-                        this.__webOsSubtitleRequest = beginSubtitleRequest(this.__webOsSubtitleUrl);
-                    }
-                    if (this.__webOsSubtitleUrl
-                        && !this.__webOsSubtitleLoadendHooked
-                        && this.addEventListener) {
-                        this.__webOsSubtitleLoadendHooked = true;
-                        this.addEventListener('readystatechange', function () {
-                            var request = this.__webOsSubtitleRequest;
-                            if (request && this.readyState === 2) {
-                                request.received = Date.now();
-                                request.status = this.status || 'receiving';
-                            }
-                        });
-                        this.addEventListener('abort', function () {
-                            if (this.__webOsSubtitleRequest) this.__webOsSubtitleRequest.status = 'cancelled';
-                        });
-                        this.addEventListener('loadend', function () {
-                            inspectSubtitleXhrResponse(this);
-                        });
-                    }
-
-                    if (this.__webOsPlaybackSessionsUrl) {
-                        this.__webOsSessionRead = playbackState === PlaybackState.PLAYING ? beginSessionRead() : null;
-                    }
-                    if (this.__webOsPlaybackSessionsUrl
-                        && !this.__webOsPlaybackSessionsLoadendHooked
-                        && this.addEventListener) {
-                        this.__webOsPlaybackSessionsLoadendHooked = true;
-                        this.addEventListener('loadend', function () {
-                            inspectPlaybackSessionsXhrResponse(this);
-                        });
-                    }
-
-                    return originalXhrSend.apply(this, sendArgs);
-                };
-            }
-        }
+        webOSNetworkHooks.init({
+            debugLog: debugLog,
+            prepareUrl: applyPlaybackInfoMaxBitrateUrlAndArmForce,
+            patchBody: enforcePlaybackInfoMaxBitrateBody,
+            beginPlayback: playback.beginRequest,
+            inspectPlayback: function (payload, request, reason) {
+                if (playback.completeRequest(payload, request, reason)) applyPendingPlaybackInfo();
+            },
+            beginSessionRead: sessionProbe.beginRead,
+            isCurrentSessionRead: sessionProbe.isCurrentRead,
+            applySessions: sessionProbe.apply
+        });
     }
 
     function isHdrUiDimmingAllowedForCurrentPlayback() {
-        return playbackState === PlaybackState.PLAYING
+        return playback.state === PlaybackState.PLAYING
             && playbackDynamicRange === 'hdr'
             && webOSHdrDecisions.isPlaybackVideoCopiedOrDirect(playbackVideoDelivery);
     }
@@ -2824,7 +1558,7 @@
                 // state machine would keep the previous video's PLAYING state
                 // and item id, holding the header unpinned and the script
                 // interception armed for the whole listening session.
-                if (playbackState === PlaybackState.PLAYING) {
+                if (playback.state === PlaybackState.PLAYING) {
                     setPlaybackState(PlaybackState.IDLE, 'audio-media-session');
                 }
                 postMessage('updateMediaSession', { mediaInfo: mediaInfo });
@@ -2833,11 +1567,10 @@
 
             var itemId = mediaInfo && mediaInfo.itemId ? mediaInfo.itemId.toString() : null;
             var mediaSourceId = webOSHdrDecisions.getSelectedMediaSourceId(mediaInfo);
-            if (playbackState === PlaybackState.EXITING) {
+            if (playback.state === PlaybackState.EXITING) {
                 // A next-episode announcement can precede both fullscreen
                 // and PlaybackInfo. Ignore trailing updates for the old title.
-                if (itemId && (itemId !== playback.itemId || (mediaSourceId && playback.sourceId !== mediaSourceId))
-                    && (!playback.request || matchesPlayback(playback.request, itemId, mediaSourceId))) {
+                if (playback.acceptsNextItem(itemId, mediaSourceId)) {
                     setCurrentPlaybackItemId(itemId, mediaSourceId, 'next-media-session');
                 }
                 postMessage('updateMediaSession', { mediaInfo: mediaInfo });
@@ -2846,7 +1579,7 @@
             var previousItemId = playback.itemId;
             if (itemId) {
                 setCurrentPlaybackItemId(itemId, mediaSourceId, 'item-changed');
-                if (playbackState === PlaybackState.PLAYING) {
+                if (playback.state === PlaybackState.PLAYING) {
                     if (previousItemId !== itemId) startPlaybackStartMaxBitrateForce('media-session-item-change');
                     applyPendingPlaybackInfo();
                 } else {
@@ -2864,7 +1597,7 @@
                 var generation = playbackStartFallbackGeneration;
                 var requestedSource = playback.sourceId;
                 fetchDynamicRangeHintForItemId(itemId, requestedSource).then(function (itemHint) {
-                    if (generation !== playbackStartFallbackGeneration || playbackState !== PlaybackState.PLAYING
+                    if (generation !== playbackStartFallbackGeneration || playback.state !== PlaybackState.PLAYING
                         || playback.itemId !== itemId || playback.sourceId !== requestedSource) {
                         return;
                     }
@@ -2904,7 +1637,7 @@
     var initSteps = [
         ['header-pinning', function () {
             webOSHeaderPin.init({
-                isPlaying: function () { return playbackState === PlaybackState.PLAYING; }
+                isPlaying: function () { return playback.state === PlaybackState.PLAYING; }
             });
         }],
         ['playback-diagnostics-settings', loadPersistedPlaybackDiagnosticsSettings],
@@ -2920,7 +1653,7 @@
                 getPgsForceMainThread: function () { return pgsForceMainThread; },
                 getPgsPatchObjectReuse: function () { return pgsPatchObjectReuse; },
                 isDuringPlaybackScriptWindow: function () {
-                    return playbackState === PlaybackState.PLAYING
+                    return playback.state === PlaybackState.PLAYING
                         || isPlaybackStarting()
                         || !!playback.itemId;
                 },
@@ -2955,7 +1688,7 @@
             });
             // Startup is never mid-playback, so leave it off; setPlaybackState
             // switches it on when playback actually begins.
-            webOSQualityMenu.setObserverEnabled(playbackState === PlaybackState.PLAYING);
+            webOSQualityMenu.setObserverEnabled(playback.state === PlaybackState.PLAYING);
         }],
         ['settings-injection', function () {
             webOSSettingsInjection.init({

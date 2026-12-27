@@ -852,6 +852,98 @@ test('terminating an ASS worker drops its tracked time state', async () => {
     );
 });
 
+function burnedInPlaybackInfo() {
+    return {
+        MediaSources: [{
+            Id: 'src-burn',
+            TranscodingUrl: '/master.m3u8?VideoCodec=h264&alwaysBurnInSubtitleWhenTranscoding=true',
+            MediaStreams: [
+                { Type: 'Video', Codec: 'hevc', VideoRangeType: 'SDR' },
+                { Type: 'Subtitle', Codec: 'pgssub', DeliveryMethod: 'External' }
+            ]
+        }]
+    };
+}
+
+test('a POST Request keeps its body readable and passes authentication to the Sessions probe', async () => {
+    const runtime = loadInjectedRuntime();
+    Object.assign(runtime.window, { Request, Response, Headers });
+    runtime.nativeShell.enableFullscreen();
+    runtime.respondToFetch(call => call.url.includes('/Sessions') ? [] : burnedInPlaybackInfo());
+    const request = new Request(playbackInfoUrl('movie', 'src-burn'), {
+        method: 'POST',
+        headers: { Authorization: 'MediaBrowser test-token' },
+        body: JSON.stringify({ MaxStreamingBitrate: 3000000 })
+    });
+
+    const response = await runtime.window.fetch(request);
+    assert.match(lastFetchUrl(runtime), /MaxStreamingBitrate=120000000/);
+    assert.strictEqual((await response.json()).MediaSources[0].MediaStreams[1].DeliveryMethod, 'Encode');
+    assert.strictEqual((await request.json()).MaxStreamingBitrate, 3000000, 'only the cloned request should be read');
+    await runtime.settle(1000);
+    const probe = runtime.state.fetchCalls.find(call => call.url.includes('/Sessions'));
+    assert.ok(probe);
+    assert.strictEqual(probe.init.method, 'GET');
+    assert.strictEqual(probe.init.headers.get('Authorization'), 'MediaBrowser test-token');
+    assert.strictEqual(probe.init.body, undefined);
+    assert.strictEqual(probe.init.signal, undefined);
+});
+
+test('XHR inspects the original PlaybackInfo once and corrects the body before the player sees DONE', async () => {
+    const runtime = loadInjectedRuntime({ featureOverrides: { playbackDiagnosticsEnabled: true } });
+    runtime.nativeShell.enableFullscreen();
+    const body = JSON.stringify(burnedInPlaybackInfo());
+    let parses = 0;
+    // Count only this response in the isolated bundle, leaving the player and host JSON alone.
+    runtime.context.JSON = Object.create(JSON);
+    runtime.context.JSON.parse = function (text, reviver) {
+        if (text === body) parses++;
+        return JSON.parse(text, reviver);
+    };
+
+    const xhr = new runtime.window.XMLHttpRequest();
+    xhr.open('POST', playbackInfoUrl('movie', 'src-burn'));
+    xhr.setRequestHeader('Authorization', 'MediaBrowser test-token');
+    let observed;
+    xhr.onreadystatechange = function () {
+        if (this.readyState === 4) observed = this.responseText;
+    };
+    xhr.send(JSON.stringify({ MaxStreamingBitrate: 3000000 }));
+    assert.strictEqual(JSON.parse(xhr.requestBody).MaxStreamingBitrate, 120000000);
+    xhr.respond(200, body);
+    assert.strictEqual(JSON.parse(observed).MediaSources[0].MediaStreams[1].DeliveryMethod, 'Encode');
+    assert.strictEqual(xhr.response, observed);
+    await runtime.settle(1000);
+    const probe = runtime.state.fetchCalls.find(call => call.url.includes('/Sessions'));
+    assert.ok(probe);
+    assert.strictEqual(probe.init.headers.Authorization, 'MediaBrowser test-token');
+    const overlay = runtime.document.querySelector('.webos-playback-diagnostics-overlay');
+    assert.match(overlay.textContent, /subs pgs=External/);
+    assert.match(overlay.textContent, /burn=on\/fixed:xhr/);
+    assert.strictEqual(parses, 1, 'the same PlaybackInfo payload feeds diagnostics and burn-in correction');
+
+    xhr.open('GET', '/Items/unrelated');
+    xhr.send();
+    xhr.respond(200, 'different body');
+    assert.strictEqual(observed, 'different body', 'reopening an XHR must clear the response shadow');
+});
+
+test('XHR patches live JSON in place and leaves failed PlaybackInfo responses untouched', () => {
+    const runtime = loadInjectedRuntime();
+    const xhr = new runtime.window.XMLHttpRequest();
+    const url = playbackInfoUrl('movie', 'src-burn');
+    for (const status of [500, 200]) {
+        const body = burnedInPlaybackInfo();
+        xhr.open('POST', url);
+        xhr.responseType = 'json';
+        xhr.send();
+        xhr.response = body;
+        xhr.respond(status);
+        assert.strictEqual(xhr.response, body);
+        assert.strictEqual(body.MediaSources[0].MediaStreams[1].DeliveryMethod, status === 200 ? 'Encode' : 'External');
+    }
+});
+
 // The fetch stub used to resolve 200 + JSON unconditionally, so none of the
 // runtime's failure handling was reachable from a test.
 test('a PlaybackInfo response that is not JSON is passed through untouched', async () => {

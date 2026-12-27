@@ -40,9 +40,12 @@ The [injected modules](../frontend/js/injected/) register with
 | Playback settings | [Feature definitions](../frontend/js/injected/core/features.js), [settings DOM](../frontend/js/injected/ui/settingsInjection.js), [CSS](../frontend/css/webOS.css) |
 | Remote input and navigation | [First click](../frontend/js/injected/ui/pointerFirstClick.js), [header position](../frontend/js/injected/ui/headerPin.js), Pause compatibility in `webOS.js` |
 | Bitrate and capabilities | [Quality menu](../frontend/js/injected/ui/qualityMenu.js), [device profiles](../frontend/js/injected/playback/profilePatches.js) |
+| Playback lifetime | [Active item, source and prefetch](../frontend/js/injected/playback/sessionState.js), [Sessions probes and response ordering](../frontend/js/injected/playback/sessionProbe.js) |
+| Requests and diagnostics | [Fetch and XHR hooks](../frontend/js/injected/playback/networkHooks.js), [PlaybackInfo summary](../frontend/js/injected/playback/playbackInfoSummary.js), [subtitle request timing](../frontend/js/injected/diagnostics/subtitleFetch.js) |
 | Delivery and burn-in | [HDR and video decisions](../frontend/js/injected/playback/hdrDecisions.js), [PlaybackInfo transforms](../frontend/js/injected/playback/playbackInfoPatches.js) |
 | Native HDR HLS playback | [Player hook and fallback](../frontend/js/injected/playback/hdrHls.js), [variant selection](../frontend/js/injected/playback/hdrHlsPlaylist.js) |
-| Subtitle rendering | [Script transforms and ASS clock](../frontend/js/injected/subtitles/scriptPatches.js), [worker and renderer hooks](../frontend/js/injected/subtitles/runtime.js), [ASS warmup](../frontend/js/injected/subtitles/assWarmup.js) |
+| Player scripts and workers | [Inspection queue](../frontend/js/injected/subtitles/scriptLoader.js), [script transforms and ASS clock](../frontend/js/injected/subtitles/scriptPatches.js), [shared Worker hooks](../frontend/js/injected/subtitles/runtime.js) |
+| Subtitle rendering | [PGS and libbitsub](../frontend/js/injected/subtitles/pgsRuntime.js), [ASS worker state](../frontend/js/injected/subtitles/assRuntime.js), [ASS warmup](../frontend/js/injected/subtitles/assWarmup.js) |
 | TV measurements | [Diagnostics overlay](../frontend/js/injected/diagnostics/overlay.js) reads snapshots from `webOS.js` and the subtitle runtime. |
 
 ## Playback decisions
@@ -139,12 +142,13 @@ playback baseline. Keep each step independently testable and reversible.
    manifest. The asset check compares it with the files on disk and derives
    dependencies from module registrations and lookups. A shell test answers
    downloads in reverse order and checks the assembled bundle.
-2. **Phase 4, playback and subtitles.** Extract subtitle request diagnostics
-   first, then the script inspection queue. Keep one transform for a player
-   chunk shared by HDR HLS and PGS. Separate PGS and ASS state behind one
-   Worker wrapper so listener order and disposal stay predictable. Move
-   Fetch/XHR handling last. Keep one owner for playback identity, including
-   early exits, rapid restarts and late responses from the previous title.
+2. **Phase 4, playback and subtitles.** The session owns playback identity
+   and the next candidate. Its probe rejects stale replies and retries only
+   while the same read is current. Fetch and XHR share this session. A text
+   XHR parses PlaybackInfo once, records the original diagnostics and then
+   applies any burn-in correction before the player reads the response.
+   The script queue transforms a shared HDR HLS and PGS player chunk once.
+   A single Worker wrapper dispatches to separate PGS and ASS handlers.
 3. **Phase 5, shell and DOM.** Reuse the saved server list within each refresh,
    scan each quality menu once per mutation batch and ignore unrelated
    settings mutations. Measure operation counts before splitting the server

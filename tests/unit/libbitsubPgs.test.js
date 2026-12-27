@@ -5,7 +5,7 @@ const { loadInjectedRuntime } = require('../helpers/injectedRuntime');
 // Reproduce the 12.4 player call site and libbitsub 1.11's event order.
 // The real render loop starts only once loadSubtitles() has resolved, even
 // though the parser publishes an index after each successful feed().
-function player() {
+function player(extraSource = '') {
     const runtime = loadInjectedRuntime({ featureOverrides: { playbackDiagnosticsEnabled: true } });
     runtime.events = [];
     runtime.context.console.debug = (label, event) => runtime.events.push(event.type);
@@ -13,7 +13,7 @@ function player() {
     script.src = 'https://server.example/web/htmlVideoPlayer-plugin.123.chunk.js';
     runtime.document.head.appendChild(script);
     const source = 'function renderPgs(e,o){o.onEvent=function(e){console.debug("[libbitsub] pgs",e)};'
-        + 'return new e.PgsRenderer(o)};function renderVobSub(e,o){return new e.VobSubRenderer(o)}';
+        + 'return new e.PgsRenderer(o)};function renderVobSub(e,o){return new e.VobSubRenderer(o)}' + extraSource;
     runtime.state.xhrRequests[0].respond(200, source);
     const inline = runtime.document.head.children.find(node => node.tagName === 'script' && !node.src);
     vm.runInContext(inline ? inline.text : source, runtime.context);
@@ -53,6 +53,23 @@ class Renderer {
         this.disposed = true;
         this.animationFrameId = null;
     }
+}
+
+// A single player chunk can provide the renderer and the native HLS path.
+// Exercise the inserted code so one patch cannot overwrite the other.
+{
+    const runtime = player('var opts={renderAhead:90},p={key:"setCurrentSrc",value:function(t,n){'
+        + 'var i=n.url,c=this;if(n.playerStartPositionTicks)i+="#t="+n.playerStartPositionTicks/1e7;'
+        + 'if(n.useHlsJs)return this.setSrcWithHlsJs(t,n,i);'
+        + 'return (0,S.n8)(t,i,n).then((function(){return G(Ae,c,i),(0,S.Oy)(t,c.onError)}))}};');
+    assert.strictEqual(runtime.state.xhrRequests.length, 1, 'inspect the player once');
+    assert.strictEqual(runtime.document.head.children.filter(node => node.tagName === 'script').length, 1);
+    const pgs = runtime.context.renderPgs({ PgsRenderer: Renderer }, {});
+    pgs.applyPgsIndexState([1, 3], true);
+    assert.strictEqual(pgs.starts, 1);
+    assert.strictEqual(runtime.context.opts.renderAhead, 0);
+    runtime.window.WebOSPlayHdrHls = (video, url) => 'selected ' + url;
+    assert.strictEqual(runtime.context.p.value({}, { url: 'master.m3u8' }), 'selected master.m3u8');
 }
 
 // Keep the generator boundaries in one chunk, as they ship in 1.11. Each

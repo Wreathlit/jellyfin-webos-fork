@@ -83,6 +83,31 @@ module.exports = async () => {
         assert.equal(worker.posted[1], chunk);
     }
     {
+        const { worker, blobs, requests, events, flushPromises, clock, window } = setup();
+        const subtitles = window.__JellyfinWebOSPatchRuntime.get('subtitles.runtime');
+        subtitles.initWorkerInterception(); // A second init must not wrap the worker again.
+        worker.postMessage(init);
+        await flushPromises();
+        const ass = new window.Worker('subtitles-octopus-worker.js');
+        ass.postMessage({ target: 'worker-init', renderMode: 'wasm-blend' });
+        const sample = { target: 'video', currentTime: 10, isPaused: false };
+        ass.postMessage(sample);
+        clock.tick(100);
+        ass.postMessage(sample);
+        assert.equal(ass.posted.at(-1).currentTime, 10.1);
+        assert.equal(sample.currentTime, 10, 'hold the original clock for warmup');
+        subtitles.resetTimingState('next title');
+        ass.postMessage(sample);
+        assert.equal(ass.posted.at(-1), sample, 'a title switch clears the previous clock anchor');
+        ass.terminate();
+        assert.equal(requests.length, 1);
+        assert.equal(blobs.size, 1, 'ASS cleanup must leave the pending libbitsub import alone');
+        events.dispatchEvent(new MessageEvent('message', { data: { _id: init._id } }));
+        assert.equal(blobs.size, 0);
+        assert.equal(worker.posted.length, 1);
+        assert.equal(subtitles.getDiagnostics().pgsRendererBackend, 'libbitsub');
+    }
+    {
         const { worker, requests } = setup();
         const others = [
             { ...init, glueUrl: 'https://cdn.example/libbitsub.aabbccdd.js' },

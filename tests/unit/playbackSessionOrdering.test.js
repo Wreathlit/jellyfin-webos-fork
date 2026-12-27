@@ -156,6 +156,26 @@ for (const boundary of ['continuous', 'fullscreen', 'idle']) {
 }
 
 module.exports = async function checkAsyncPlaybackDecisions() {
+    for (const switchTitle of [false, true]) {
+        const runtime = loadInjectedRuntime();
+        const probe = Promise.withResolvers();
+        let calls = 0;
+        runtime.window.ApiClient = {
+            getSessions: () => { calls++; return probe.promise; }
+        };
+        playbackInfo(runtime)('HDR10', 'Transcode');
+        runtime.nativeShell.enableFullscreen();
+        await runtime.settle(800);
+        assert.strictEqual(calls, 1, 'first session read must be in flight');
+        if (switchTitle) {
+            runtime.nativeShell.updateMediaSession({ itemId: 'episode2', mediaSourceId: 'b', VideoRangeType: 'SDR' });
+        }
+        probe.reject(new Error('getSessions unavailable'));
+        await runtime.settle(20);
+        const fallback = runtime.state.fetchCalls.filter(call => call.url.includes('/Sessions'));
+        assert.strictEqual(fallback.length, switchTitle ? 0 : 1,
+            'only a live session may retry a failed API read via fetch');
+    }
     {
         const runtime = loadInjectedRuntime();
         runtime.respondToFetch(() => [{
