@@ -391,6 +391,24 @@
         ).replace(
             /return ([\w$]+)\.n=\d+,this\.yieldToMain\(\);case \d+:(?=(?:return )?this\.pgsParser=new [\w$]+\()/g,
             checkDisposed
+        ).replace(
+            /case \d+:(?=return ([\w$]+)\.p=\d+,[\w$]+=\1\.v,[^;]{0,160}this\.emitWarning\([\w$]+\("RANGE_FALLBACK","[^"]*",\{format:"pgs")/g,
+            checkDisposed
+        );
+        // libbitsub's loader already passes options.signal to the probe,
+        // stream and range requests. Scope the signal to PGS calls only.
+        text = text.replace(
+            /preferRange:this\.rangeRequests(?=,onProgress:function\([\w$]+\)\{return [\w$]+\.emitLoadProgress\("pgs",)/g,
+            '$&,signal:this.__webOsPgsSignal'
+        ).replace(
+            /("RANGE_FALLBACK","[^"]*",\{format:"pgs"[^;]{0,240}\{preferRange:this\.rangeRequests)(?=\})/g,
+            '$1,signal:this.__webOsPgsSignal'
+        );
+        // The main-thread retry schedules a second suspension *after* parser
+        // allocation. Resolve its promise even when dispose() cleared the parser.
+        text = text.replace(
+            /(new Promise\(\(function\(([\w$]+)\)\{)(\("undefined"!=typeof requestIdleCallback[^;]{0,300}?\(\(function\(\)\{)(?=var [\w$]+=([\w$]+)\.pgsParser\.load\()/g,
+            '$1var webOsParser=$4.pgsParser;$3if($4.disposed||!webOsParser||$4.pgsParser!==webOsParser)return $2();'
         );
         // The compiled range loader retains its last { data, ... } result
         // in the generator helper's closure. Keep the consumer's local byte

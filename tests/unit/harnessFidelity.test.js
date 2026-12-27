@@ -131,6 +131,51 @@ const root = path.resolve(__dirname, '..', '..');
     );
 }
 
+// Jellyfin keeps the last numeric bitrate even when detection is automatic.
+// Each network can have a different mode, and the page saves edits later.
+for (const inNetworkAuto of [true, false]) {
+    const runtime = loadInjectedRuntime();
+    const qualityMenu = runtime.window.__JellyfinWebOSPatchRuntime.get('ui.qualityMenu');
+    const storage = runtime.window.localStorage;
+    function addSelect(inNetwork, bitrate, auto) {
+        const select = runtime.createElement('select', {
+            className: inNetwork ? 'selectVideoInNetworkQuality' : 'selectVideoInternetQuality'
+        });
+        for (const value of ['', '60000000']) {
+            const option = runtime.createElement('option');
+            option.value = value;
+            select.appendChild(option);
+        }
+        select.value = '';
+        select.selectedIndex = auto ? 0 : -1;
+        runtime.document.body.appendChild(select);
+        storage.setItem('enableautobitratebitrate-Video-' + inNetwork, String(auto));
+        storage.setItem('maxbitrate-Video-' + inNetwork, bitrate);
+        return select;
+    }
+
+    const home = addSelect(true, '100000000', inNetworkAuto);
+    const internet = addSelect(false, '95000000', !inNetworkAuto);
+    qualityMenu.patchNativeSelects();
+    assert.strictEqual(home.value, inNetworkAuto ? '' : '100000000', 'respect home network mode');
+    assert.strictEqual(internet.value, inNetworkAuto ? '95000000' : '', 'respect internet mode');
+
+    const fixed = inNetworkAuto ? internet : home;
+    fixed.value = '';
+    fixed.selectedIndex = 0;
+    fixed.dispatchEvent({ type: 'change' });
+    qualityMenu.patchNativeSelects();
+    assert.strictEqual(fixed.value, '', 'repatching must preserve an unsaved switch to Auto');
+
+    // A rebuilt native list trying to select a missing fixed option also
+    // reads as an empty value, but has no selected option.
+    const saved = inNetworkAuto ? '95000000' : '100000000';
+    fixed.removeChild(fixed.options.find((option) => option.value === saved));
+    fixed.selectedIndex = -1;
+    qualityMenu.patchNativeSelects();
+    assert.strictEqual(fixed.value, saved, 'restore a missing fixed option after a native rebuild');
+}
+
 // Every registered boolean feature must render a checkbox in its settings group
 // with its registry title/description, and toggling it must persist to
 // localStorage and broadcast WebOS.featureOverrides. Also verify legacy PGS

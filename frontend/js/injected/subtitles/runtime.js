@@ -268,13 +268,20 @@
         guardAfterDispose('loadSubtitles');
         guardAfterDispose('loadPgsBuffer');
         guardAfterDispose('renderAtIndex');
+        // The player retires its pending-load token before disposing a track.
+        // A stale callback could otherwise resize the replacement renderer.
+        guardAfterDispose('onLoaded');
+        guardAfterDispose('onError');
 
         // beginPgs allocates before workerReady, and a range failure clears
         // useWorker without freeing that parser. Re-enable the vendor's
         // disposePgs path only for a session we saw this renderer start.
         if (typeof dispose === 'function') {
+            var download = window.AbortController ? new window.AbortController() : null;
+            if (download) renderer.__webOsPgsSignal = download.signal;
             renderer.dispose = function () {
                 if (this.disposed) return;
+                if (download) download.abort();
                 if (workerSession && this.state && this.state.sessionId === workerSession) {
                     this.state.useWorker = true;
                     this.state.workerReady = true;

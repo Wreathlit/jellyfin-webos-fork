@@ -144,6 +144,8 @@ function loadShell() {
         '#serverInfoForm': { style: {} },
         '#busy': { style: {} },
         '#error': { style: {}, textContent: '' },
+        '#baseurl': { value: '' },
+        '#auto_connect': { checked: false },
         // navigationInit() probes these; zero-sized means "not visible", which
         // keeps focus handling out of the way of the assertions below.
         '#connect': { offsetWidth: 0, offsetHeight: 0, focus() {} },
@@ -347,6 +349,88 @@ function sendShellMessage(shell, origin, token, type, data) {
             webOSBridgeToken: token
         }
     });
+}
+
+function connectTo(shell, address) {
+    shell.context.document.querySelector('#baseurl').value = address;
+    shell.context.handleServerSelect();
+}
+
+function assertCanStillCancel(shell, pending) {
+    const document = shell.context.document;
+    assert.notStrictEqual(document.querySelector('#busy').style.display, 'none', 'the new connection must stay busy');
+    assert.strictEqual(document.querySelector('#error').style.display, 'none', 'a cancelled attempt must not show an error');
+    shell.context.abort();
+    assert.ok(pending.aborted, 'Abort must reach the new connection');
+    assert.strictEqual(document.querySelector('#busy').style.display, 'none', 'Abort must restore the picker');
+}
+
+// Local asset requests can complete after the user cancels and connects elsewhere.
+for (const result of ['error', 'success']) {
+    const shell = loadShell();
+    shell.getDeviceInfoCallback()({});
+    connectTo(shell, 'https://first.example');
+    shell.ajaxRequests[0].settings.success({ Id: 'first' });
+    shell.ajaxRequests[1].settings.success({ start_url: 'index.html' });
+    const assets = shell.xhrRequests.slice();
+    assert.ok(assets.length > 0);
+    shell.context.abort();
+    connectTo(shell, 'https://second.example');
+    const pending = shell.ajaxRequests.at(-1);
+
+    if (result === 'error') {
+        assets[0].onerror();
+    } else {
+        for (const asset of assets) {
+            asset.status = 200;
+            asset.responseText = '/* loaded */';
+            asset.onload();
+        }
+    }
+    assert.strictEqual(shell.contentFrame.src, '', 'the cancelled server must not open');
+    assertCanStillCancel(shell, pending);
+}
+
+for (const event of ['public info', 'manifest', 'abort']) {
+    const shell = loadShell();
+    connectTo(shell, 'https://first.example');
+    if (event === 'manifest') {
+        shell.ajaxRequests[0].settings.success({ Id: 'first' });
+    }
+    const previous = shell.ajaxRequests.at(-1);
+    connectTo(shell, 'https://second.example');
+    const pending = shell.ajaxRequests.at(-1);
+    if (event === 'abort') {
+        previous.settings.abort();
+    } else {
+        previous.settings.success(event === 'manifest' ? { start_url: 'index.html' } : { Id: 'first' });
+    }
+    assert.strictEqual(shell.ajaxRequests.at(-1), pending, 'a stale response must not start another manifest request');
+    assert.strictEqual(shell.xhrRequests.length, 0, 'a stale response must not load the injection bundle');
+    assertCanStillCancel(shell, pending);
+}
+
+// An XHR whose open() threw has no onabort handler. Its deferred failure
+// must still reach the picker unless another attempt has superseded it.
+for (const retry of [false, true]) {
+    const shell = loadShell();
+    const ajaxPath = path.join(root, 'frontend', 'js', 'ajax.js');
+    vm.runInNewContext(fs.readFileSync(ajaxPath, 'utf8'), shell.context, { filename: ajaxPath });
+    const xhr = shell.context.XMLHttpRequest.prototype;
+    const open = xhr.open;
+    xhr.open = function () { throw new Error('open failed'); };
+    connectTo(shell, 'https://first.example');
+    xhr.open = open;
+    if (retry) connectTo(shell, 'https://second.example');
+    for (const timer of shell.timers) {
+        if (timer.delay === 0 && !shell.clearedTimers.includes(timer)) timer.callback();
+    }
+    if (retry) {
+        assertCanStillCancel(shell, shell.xhrRequests.at(-1));
+    } else {
+        assert.notStrictEqual(shell.context.document.querySelector('#error').style.display, 'none');
+        assert.strictEqual(shell.context.document.querySelector('#busy').style.display, 'none');
+    }
 }
 
 {

@@ -64,19 +64,23 @@
             return null;
         }
 
-        var key = null;
+        var network;
         if (hasClassInAncestry(select, 'selectVideoInNetworkQuality')) {
-            key = 'maxbitrate-Video-true';
+            network = 'true';
         } else if (hasClassInAncestry(select, 'selectVideoInternetQuality')) {
-            key = 'maxbitrate-Video-false';
-        }
-
-        if (!key) {
+            network = 'false';
+        } else {
             return null;
         }
 
         try {
-            var value = localStorage.getItem(key);
+            // Bandwidth detection can leave a numeric bitrate behind in Auto.
+            // Older settings pages may only have a saved numeric value.
+            var auto = localStorage.getItem('enableautobitratebitrate-Video-' + network);
+            if (auto === 'true' || (auto !== 'false' && select.value === '' && select.selectedIndex !== -1)) {
+                return null;
+            }
+            var value = localStorage.getItem('maxbitrate-Video-' + network);
             return parsePositiveInteger(value) > 0 ? value : null;
         } catch (error) {
             return null;
@@ -134,24 +138,20 @@
 
         for (var i = 0; i < selects.length; i++) {
             var select = selects[i];
-            var patchedBefore = select.getAttribute('data-webos-quality-patched') === 'true';
-            var storedValue = getStoredNativeVideoQualityValue(select);
-            var currentValue = select.value;
-            var addedForSelect = false;
+            // A native rebuild can drop the saved option (selectedIndex -1).
+            // A selected Auto option also has value '', but is a valid edit.
+            var restore = select.getAttribute('data-webos-quality-patched') !== 'true'
+                || select.selectedIndex === -1;
+            var storedValue = restore ? getStoredNativeVideoQualityValue(select) : null;
 
             for (var j = 0; j < QUALITY_MENU_EXTRA_BITRATES.length; j++) {
                 if (addNativeBitrateSelectOption(select, QUALITY_MENU_EXTRA_BITRATES[j])) {
                     changed = true;
-                    addedForSelect = true;
                 }
             }
 
-            if (storedValue
-                && selectHasOptionValue(select, storedValue)
-                && (!patchedBefore || addedForSelect || !currentValue || currentValue === storedValue)) {
+            if (storedValue && selectHasOptionValue(select, storedValue)) {
                 select.value = storedValue;
-            } else if (currentValue && selectHasOptionValue(select, currentValue)) {
-                select.value = currentValue;
             }
             select.setAttribute('data-webos-quality-patched', 'true');
         }

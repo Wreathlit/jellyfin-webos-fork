@@ -6,9 +6,8 @@
 */
 
 var curr_req = false;
-// Incremented by every new connection attempt and by abort(). handleSuccessManifest
-// clears curr_req before assembling the injection bundle, so from that point on
-// this counter is the only thing that can still cancel a connection.
+// Aborting the current XHR cannot cancel deferred errors or local asset loads.
+// Retire all callbacks from the previous attempt together.
 var connectGeneration = 0;
 
 var appInfo = {
@@ -446,17 +445,11 @@ function handleServerSelect() {
     if (validURL(baseurl)) {
         debugLog(baseurl, auto_connect);
 
-        // Cancel any in-flight attempt *before* showing the busy screen.
-        // abort() synchronously dispatches the abort event, whose handler calls
-        // hideConnecting() -- ordered the other way round it tore down the busy
-        // screen that had just been put up and left the UI on the form.
+        // Retire the previous request before showing the new busy screen.
         if (curr_req) {
-            debugLog("There is an active request.");
             abort();
         }
 
-        // Open a fresh generation so this attempt is not cancelled by the
-        // abort() that may have just retired the previous one.
         connectGeneration++;
         displayConnecting();
         hideError();
@@ -488,27 +481,35 @@ function hideConnecting() {
     document.querySelector('#busy').style.display = 'none';
     navigationInit();
 }
-function getServerInfo(baseurl, auto_connect) {
-    curr_req = ajax.request(normalizeUrl(baseurl + "/System/Info/Public"), {
+
+function forCurrentConnection(callback) {
+    var generation = connectGeneration;
+    return function (value) {
+        if (generation === connectGeneration) {
+            callback(value);
+        }
+    };
+}
+
+function requestConnectionStep(url, success) {
+    curr_req = ajax.request(normalizeUrl(url), {
         method: "GET",
-        success: function (data) {
-            handleSuccessServerInfo(data, baseurl, auto_connect);
-        },
-        error: handleFailure,
-        abort: handleAbort,
+        success: forCurrentConnection(success),
+        error: forCurrentConnection(handleFailure),
+        abort: forCurrentConnection(handleAbort),
         timeout: 5000
     });
 }
 
+function getServerInfo(baseurl, auto_connect) {
+    requestConnectionStep(baseurl + "/System/Info/Public", function (data) {
+        handleSuccessServerInfo(data, baseurl, auto_connect);
+    });
+}
+
 function getManifest(baseurl) {
-    curr_req = ajax.request(normalizeUrl(baseurl + "/web/manifest.json"), {
-        method: "GET",
-        success: function (data) {
-            handleSuccessManifest(data, baseurl);
-        },
-        error: handleFailure,
-        abort: handleAbort,
-        timeout: 5000
+    requestConnectionStep(baseurl + "/web/manifest.json", function (data) {
+        handleSuccessManifest(data, baseurl);
     });
 }
 
@@ -605,22 +606,14 @@ function lruStrategy(old_items,max_items,new_item) {
 }
 
 function handoffWithInjectedBundle(hosturl, expectedServerId) {
-    // Callback style, not promises. Promise is available on the supported
-    // baseline; this is kept because getTextToInject also serves the
-    // loader below, not because promises are unsafe.
-    var generation = connectGeneration;
-    getTextToInject(function (bundle) {
-        if (connectGeneration !== generation) {
-            debugLog("Connection was cancelled while the injection bundle loaded.");
-            return;
-        }
+    getTextToInject(forCurrentConnection(function (bundle) {
         handoff(hosturl, bundle, expectedServerId);
-    }, function (error) {
+    }), forCurrentConnection(function (error) {
         console.error(error);
         displayError(error);
         hideConnecting();
         curr_req = false;
-    });
+    }));
 }
 
 function handleSuccessManifest(data, baseurl) {
@@ -707,17 +700,14 @@ function handleFailure(data) {
 }
 
 function abort() {
-    // Bump first: past the manifest step there is no XHR left to cancel, but
-    // the bundle is still being assembled and handoff() would still run. The
-    // generation check in the getTextToInject callbacks is what actually stops
-    // it, so it has to be invalidated even on the curr_req path.
+    // Clean up synchronously. An XHR that failed during setup may never
+    // dispatch abort, and callbacks from this generation are now ignored.
+    var pending = curr_req;
     connectGeneration++;
-    if (curr_req) {
-        curr_req.abort()
-    } else {
-        hideConnecting();
+    handleAbort();
+    if (pending) {
+        pending.abort();
     }
-    debugLog("Aborting...");
 }
 
 function loadUrl(url, success, failure) {

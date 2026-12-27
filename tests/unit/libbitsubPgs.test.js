@@ -55,6 +55,61 @@ class Renderer {
     }
 }
 
+// Exercise just the 1.11 generator boundaries where a track can be discarded.
+// The initial download and retry share a per-renderer signal, never VobSub's.
+module.exports = async function checkInterruptedDownloads() {
+    const runtime = player();
+    runtime.window.AbortController = AbortController;
+    const patches = runtime.window.__JellyfinWebOSPatchRuntime.get('subtitles.scriptPatches');
+    const source = 'var methods=["loadPgsStreaming","beginPgs","appendPgs","finishPgs"];'
+        + 'function load(url,get){return get(url,{preferRange:this.rangeRequests,onProgress:function(e){return r.emitLoadProgress("pgs",e,r.state.timestamps.length)}})}'
+        + 'function retry(e,t,get){var v,r=false;switch(e.n){case 15:return e.p=15,v=e.v,r&&(this.state.useWorker=!1),this.emitWarning(f("RANGE_FALLBACK","retry",{format:"pgs"})),e.n=16,get(t,{preferRange:this.rangeRequests});case 16:return e.a(2)}}'
+        + 'function idle(r,t){return new Promise((function(done){("undefined"!=typeof requestIdleCallback?function(e){return requestIdleCallback(e)}:function(e){return setTimeout(e,0)})((function(){var n=r.pgsParser.load(t);r.count=n,done()}))}))}'
+        + 'function other(){return {preferRange:this.rangeRequests,onProgress:function(e){return r.emitLoadProgress("vobsub",e,r.state.timestamps.length)}}}';
+    const patch = text => patches.patchSubtitleRendererScriptText(text, { url: '/libbitsub.abc.js' }).text;
+    const output = patch(source);
+    assert.strictEqual(patch(output), output);
+    vm.runInContext(output, runtime.context);
+    const calls = [];
+    class Loader extends Renderer {
+        onLoaded() { calls.push('loaded'); }
+        onError() { calls.push('error'); }
+        emitWarning() { calls.push('retry'); }
+    }
+    const open = () => runtime.context.renderPgs({ PgsRenderer: Loader }, {});
+    const first = open();
+    const next = open();
+    const get = (_, options) => options.signal;
+    const signal = runtime.context.load.call(first, 'a', get);
+    const otherSignal = runtime.context.load.call(next, 'b', get);
+    assert.ok(signal && !signal.aborted);
+    assert.strictEqual(runtime.context.other.call(first).signal, undefined);
+    runtime.context.f = () => 'retry';
+    const retry = () => runtime.context.retry.call(first, { n: 15, a: () => 'done' }, 'a', get);
+    assert.strictEqual(retry(), signal);
+    let scheduled;
+    runtime.context.requestIdleCallback = cb => { scheduled = cb; };
+    const parser = { load: () => 12 };
+    first.pgsParser = parser;
+    const cancelled = runtime.context.idle(first, 'data');
+    first.dispose();
+    first.pgsParser = null;
+    assert.ok(signal.aborted && !otherSignal.aborted);
+    assert.strictEqual(retry(), 'done');
+    scheduled();
+    await cancelled;
+    assert.strictEqual(first.count, undefined);
+    first.onLoaded();
+    first.onError();
+    next.onLoaded();
+    assert.deepStrictEqual(calls, ['retry', 'loaded']);
+    next.pgsParser = parser;
+    const completed = runtime.context.idle(next, 'data');
+    scheduled();
+    await completed;
+    assert.strictEqual(next.count, 12);
+};
+
 {
     const runtime = player();
     const script = runtime.createElement('script');
