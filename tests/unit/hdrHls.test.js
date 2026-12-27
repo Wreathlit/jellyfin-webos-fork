@@ -84,6 +84,23 @@ module.exports = async function () {
         await t.run(m);
         assert.deepEqual(t.starts, [dir + child]);
     }
+    for (const [codec, limit, allowed] of [
+        ['copy', '', true], ['h265', '', true], ['copy', '&MaxHeight=1080', false],
+        ['h265', '&h265-videobitdepth=8', false], ['copy', '&AllowVideoStreamCopy=false', false]
+    ]) {
+        const t = setup();
+        const variant = child.replace('av1%2Chevc%2Ch264', codec) + limit;
+        t.window.fetch = async () => new Response(manifest.replace(child, variant));
+        await t.run();
+        assert.deepEqual(t.starts, [allowed ? dir + variant : master], codec + limit);
+    }
+    for (const codec of ['copy', 'h265']) {
+        const t = setup(), m = media();
+        m.url = master.replace('av1,hevc,h264', codec);
+        m.mediaSource.MediaStreams[1].Codec = 'h265';
+        await t.run(m);
+        assert.deepEqual(t.starts, [dir + child], 'allow ' + codec + ' on the master as well');
+    }
     for (const change of [
         m => { m.playMethod = 'DirectPlay'; },
         m => { m.mediaSource.MediaStreams[1].VideoRangeType = 'SDR'; },
@@ -93,6 +110,9 @@ module.exports = async function () {
         m => { m.mediaSource.MediaStreams[0].DeliveryMethod = 'Hls'; },
         m => { m.mediaSource.IsInfiniteStream = true; },
         m => { m.url += '&AllowVideoStreamCopy=false'; },
+        m => { m.url += '&EnableAutoStreamCopy=false'; },
+        m => { m.url += '&videocodec=h264'; },
+        m => { m.url = master.replace('av1,hevc,h264', 'h264'); },
         m => { m.url = master.replace('src&', 'different&'); },
         m => { m.url = master.replace('server.example', 'other.example'); },
         m => { m.url = master.replace('master.m3u8', 'main.m3u8'); },
@@ -132,15 +152,44 @@ module.exports = async function () {
         await assert.rejects(t.run(), e => e === failure);
         assert.deepEqual(t.starts, [dir + child, master], 'one retry, leave the final failure to Jellyfin');
     }
-    {
+    for (const mode of ['throw', 'reject', 'timeout']) {
         const t = setup();
         const apply = t.context.S.n8;
         t.context.S.n8 = (v, url) => {
-            if (url === dir + child) throw Error('cannot assign source');
-            return apply(v, url);
+            if (url !== dir + child) return apply(v, url);
+            if (mode === 'timeout') return new Promise(() => {});
+            if (mode === 'reject') return Promise.reject(Error('cannot assign source'));
+            throw Error('cannot assign source');
         };
-        assert.equal(await t.run(), 'played');
-        assert.deepEqual(t.starts, [master], 'a synchronous error before setting src still starts the master');
+        const playing = t.run();
+        await t.flushPromises();
+        if (mode === 'timeout') t.clock.tick(bundleConstant('HDR_HLS_START_TIMEOUT_MS') + 1);
+        assert.equal(await playing, 'played', mode + ' before writing src');
+        assert.deepEqual(t.starts, [master]);
+    }
+    {
+        const t = setup(true, source.replace(/\bt\b/g, () => '$$'));
+        await t.run();
+        assert.deepEqual(t.starts, [dir + child], 'a minified identifier containing two dollars is preserved');
+    }
+    for (const phase of ['lookup', 'startup']) {
+        const t = setup();
+        t.nativeShell.enableFullscreen();
+        t.nativeShell.disableFullscreen();
+        t.clock.tick(bundleConstant('EXIT_TO_IDLE_TIMEOUT') - 1);
+        let release;
+        if (phase === 'lookup') {
+            t.window.fetch = () => new Promise(resolve => { release = () => resolve(new Response(manifest)); });
+        } else {
+            t.player.play = () => t.starts.length > 1 ? Promise.resolve('played')
+                : new Promise((_, reject) => { release = () => reject(Error('decoder')); });
+        }
+        const playing = t.run();
+        await t.flushPromises();
+        t.clock.tick(2); // The old exit timer fires before the next fullscreen announcement.
+        release();
+        assert.equal(await playing, 'played', phase + ' survives the previous exit timeout');
+        assert.deepEqual(t.starts, phase === 'lookup' ? [dir + child] : [dir + child, master]);
     }
     {
         const t = setup();
@@ -150,7 +199,7 @@ module.exports = async function () {
         assert.equal(await active, 'played');
         assert.deepEqual(t.starts, [dir + child], 'a stale callback cannot cancel the new lookup');
     }
-    for (const reason of ['startup timeout', 'aborted', 'blocked', 'already playing', 'replaced']) {
+    for (const reason of ['startup timeout', 'aborted', 'blocked', 'already playing', 'replaced', 'cleared']) {
         const t = setup();
         let reject;
         t.player.play = () => t.starts.length === 1 ? new Promise((_, r) => { reject = r; }) : Promise.resolve();
@@ -161,9 +210,10 @@ module.exports = async function () {
         if (reason === 'blocked') error.name = 'NotAllowedError';
         if (reason === 'already playing') t.video.dispatchEvent(new Event('playing'));
         if (reason === 'replaced') t.video.src = 'next.mp4';
+        if (reason === 'cleared') t.video.src = '';
         if (reason === 'startup timeout') t.clock.tick(bundleConstant('HDR_HLS_START_TIMEOUT_MS') + 1);
         reject(error);
-        if (reason === 'startup timeout' || reason === 'replaced') await playing;
+        if (['startup timeout', 'replaced', 'cleared'].includes(reason)) await playing;
         else await assert.rejects(playing, e => e === error);
         assert.deepEqual(t.starts, reason === 'startup timeout' ? [dir + child, master] : [dir + child], reason);
     }
@@ -180,21 +230,27 @@ module.exports = async function () {
         t.video.dispatchEvent(new Event('error'));
         assert.deepEqual(t.starts, [dir + child, master], 'one native error cannot launch multiple fallback plays');
     }
-    for (const reason of ['switch', 'exit', 'timeout', 'detach']) {
+    for (const reason of ['switch', 'exit', 'early exit', 'timeout', 'detach', 'url replaced', 'subtitle changed']) {
         const t = setup();
-        t.nativeShell.enableFullscreen();
+        if (reason !== 'early exit') t.nativeShell.enableFullscreen();
         let deliver, signal;
         t.window.fetch = (_, init) => new Promise(resolve => { deliver = resolve; signal = init.signal; });
-        const playing = t.run();
+        const m = media();
+        const playing = t.run(m);
         await t.flushPromises();
-        if (reason === 'exit') t.nativeShell.hideMediaSession();
+        if (reason === 'exit' || reason === 'early exit') t.nativeShell.hideMediaSession();
         if (reason === 'switch') await t.run({ ...media(), playMethod: 'DirectPlay', url: 'next.mp4' });
         if (reason === 'timeout') t.clock.tick(bundleConstant('HDR_HLS_LOOKUP_TIMEOUT_MS') + 1);
         if (reason === 'detach') t.video.isConnected = false;
-        if (reason !== 'detach') assert.ok(signal.aborted, reason + ' aborts the lookup');
+        if (reason === 'url replaced') m.url = master.replace('PlaySessionId=play', 'PlaySessionId=new');
+        if (reason === 'subtitle changed') m.mediaSource.MediaStreams[0].DeliveryMethod = 'Hls';
+        if (['switch', 'exit', 'early exit', 'timeout'].includes(reason)) {
+            assert.ok(signal.aborted, reason + ' aborts the lookup');
+        }
         deliver(new Response(manifest));
         await playing;
         await t.flushPromises();
-        assert.deepEqual(t.starts, reason === 'switch' ? ['next.mp4'] : reason === 'timeout' ? [master] : [], reason);
+        const keepMaster = reason === 'timeout' || reason === 'subtitle changed';
+        assert.deepEqual(t.starts, reason === 'switch' ? ['next.mp4'] : keepMaster ? [master] : [], reason);
     }
 };

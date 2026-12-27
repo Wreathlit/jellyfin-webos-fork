@@ -2,6 +2,7 @@
 
 [Playback settings](../README.md#playback-settings) ·
 [HDR HLS at 120 Mbps](#lg-g6-hdr-hls-test) ·
+[Rapid HDR restart](#lg-g6-rapid-hdr-restart) ·
 [G6 regression results](#lg-g6-regression-test) ·
 [PGS startup](#lg-g6-pgs-startup-test) ·
 [PGS followed by ASS](#lg-g6-playback-order-test) ·
@@ -192,6 +193,53 @@ The first nonempty cue arrived 47.403 s after renderer creation, including
 the wait for subtitle content. Subtitles displayed correctly on the TV.
 Server cache state was uncontrolled. The preference was on for both runs,
 so they do not isolate the cause of the earlier SDR transcodes.
+
+## LG G6 rapid HDR restart
+
+On 2026-12-27 the LG OLED65G6 ran the revised client 1.2.2 (IPK SHA-256
+prefix `da175085f579`) against Jellyfin 12.4. The app stayed open throughout.
+**The new HDR stream survived the previous playback's two-second exit timer.**
+
+| Playback | Requested bitrate | Result |
+| --- | ---: | --- |
+| First HDR10 title, ASS track 0 | 120 Mbps | 4K HEVC video copy, DTS 5.1 converted to AAC |
+| Immediate replay of the same title | 140 Mbps | Same video and audio paths, HDR confirmed on the TV |
+| Second HDR10 title, PGS track 20 | 120 Mbps | 4K HEVC video copy, DTS 5.1 converted to AAC, HDR and subtitles confirmed on the TV |
+| 1080p SDR title, PGS track 6 | — | Direct Play, HDR dimming cleared and stayed off through pause |
+
+The startup adjustment raises lower request budgets to
+120 Mbps and preserves higher values from Auto. All three HDR requests
+selected `main.m3u8`. The matching sessions reported `IsVideoDirect=true`
+and `IsAudioDirect=false`, even though the second title briefly showed
+`video=transcode` before the session update.
+
+### Restart timing
+
+Return to the first title's details and immediately start it again. Times
+below are relative to leaving fullscreen. The TV sampled HLS state about
+every 80 ms and the overlay refreshed more slowly.
+
+| Elapsed | Observation |
+| ---: | --- |
+| 0.676 s | The player logged a new playback URL. |
+| 1.572 s | The native player had selected the HDR branch while the shell still showed `exiting`. |
+| 2.092 s | The shell showed `idle` while `hls=selected` and `main.m3u8` remained active. |
+| 5.055 s | The video fired `playing`, 4.379 s after the new URL was logged. |
+| 5.766 s | The overlay showed `range=hdr`, `video=directstream` and `dim=on`. |
+
+The timer expired while the player was waiting for video to start.
+Local tests also cover expiry during the playlist lookup and retry after
+startup failure. Neither condition was induced on the TV.
+
+### PGS and SDR checks
+
+On the second HDR title the worker indexed 3,978 entries in 5.983 s.
+The first nonempty cue took 67.595 s including the wait for subtitle
+content. Server cache state was uncontrolled. On the SDR title the first
+cue appeared after 1.397 s and indexing finished after 9.207 s with
+2,630 entries. The session reported `DirectPlay` and the overlay showed
+`hls=pass`. The UI and subtitle canvas remained undimmed on a second
+check while paused at 15.392 s.
 
 ## LG G6 PGS startup test
 

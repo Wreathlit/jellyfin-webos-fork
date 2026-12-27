@@ -292,6 +292,13 @@
     }
 
     function setPlaybackState(nextState, reason) {
+        // A lookup can precede the first fullscreen or session announcement.
+        // Cancel on explicit exit even while idle. The delayed idle transition
+        // belongs to the previous title and may overlap the next lookup.
+        if (nextState !== PlaybackState.PLAYING && reason !== 'exit-timeout') {
+            webOSHdrHls.reset();
+            playback.request = null;
+        }
         if (playbackState === nextState) {
             return;
         }
@@ -330,8 +337,6 @@
             schedulePlaybackStartFallbackChecks('playback-start-fallback');
         }
         if (nextState !== PlaybackState.PLAYING) {
-            webOSHdrHls.reset();
-            playback.request = null;
             latestSubtitleRequest = null;
             // Keep an already resolved next episode for a matching session
             // announcement. In-flight responses belong to the old playback.

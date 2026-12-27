@@ -28,7 +28,11 @@
         var matches = 0;
         var result = text.slice(begin, end).replace(pattern, function (call, helpers, apply, video, url, options, set, field, player) {
             matches++;
-            var nativeCall = call.replace('(' + video + ',' + url + ',', '(' + video + ',webOsSrc,');
+            // Minified identifiers may contain $$, which has special meaning
+            // in a replacement string.
+            var nativeCall = call.replace('(' + video + ',' + url + ',', function () {
+                return '(' + video + ',webOsSrc,';
+            });
             return '(window.WebOSPlayHdrHls?window.WebOSPlayHdrHls('
                 + [video, url, options, player].join(',') + ',function(webOsSrc){return ' + nativeCall + '}):' + call + ')';
         });
@@ -44,6 +48,16 @@
             return streams.isSubtitleMediaStream(track) && String(track.Index) === String(index)
                 && track.DeliveryMethod === 'External';
         });
+    }
+
+    function eligibleTracks(source, url) {
+        var videos = source.MediaStreams.filter(streams.isVideoMediaStream);
+        return videos.length === 1
+            && /^HDR10(Plus)?$/i.test(videos[0].VideoRangeType)
+            && /^(hevc|h265)$/.test(hdr.getCopyableVideoCodec(source, url))
+            && externalOrOff(source, query(url, 'SubtitleStreamIndex'))
+            && externalOrOff(source, source.DefaultSubtitleStreamIndex)
+            && externalOrOff(source, source.DefaultSecondarySubtitleStreamIndex);
     }
 
     function candidate(url, options) {
@@ -64,17 +78,9 @@
         if (query(href, 'MediaSourceId') !== source.Id || !query(href, 'PlaySessionId')
             || !/^AudioCodecNotSupported$/i.test(query(href, 'TranscodeReasons'))
             || query(href, 'LiveStreamId') || /^(true|1)$/i.test(query(href, 'Static'))
-            || /^(false|0)$/i.test(query(href, 'EnableAutoStreamCopy'))
-            || /^(encode|hls)$/i.test(query(href, 'SubtitleMethod'))) return null;
+            || !playlist.acceptsMaster(master)) return null;
 
-        var videos = source.MediaStreams.filter(streams.isVideoMediaStream);
-        if (videos.length !== 1 || !/^hevc$/i.test(videos[0].Codec)
-            || !/^HDR10(Plus)?$/i.test(videos[0].VideoRangeType)
-            || !hdr.isImplicitVideoStreamCopy(source, href)
-            || !externalOrOff(source, query(href, 'SubtitleStreamIndex'))
-            || !externalOrOff(source, source.DefaultSubtitleStreamIndex)
-            || !externalOrOff(source, source.DefaultSecondarySubtitleStreamIndex)) return null;
-        return master;
+        return eligibleTracks(source, href) ? master : null;
     }
 
     function reset() {
@@ -99,18 +105,24 @@
         var fragment = master.hash;
         master.hash = '';
         var source = options.mediaSource;
-        var expected = video.src;
+        var sourceId = source.Id;
+        var requestUrl = options.url;
+        var originalSrc = video.src;
+        var expected = originalSrc;
         var controller = new window.AbortController();
         status = 'checking';
 
         return new Promise(function (resolve, reject) {
             var timer;
             var started = false;
+            var awaitingAssignment = false;
             pendingCancel = cancel;
 
-            function current() {
+            function current(allowUnassigned) {
                 return pendingCancel === cancel && player._currentPlayOptions === options
-                    && options.mediaSource === source && video.isConnected !== false && video.src === expected;
+                    && options.mediaSource === source && source.Id === sourceId && options.url === requestUrl
+                    && video.isConnected !== false
+                    && (video.src === expected || (allowUnassigned && awaitingAssignment && video.src === originalSrc));
             }
 
             function finish() {
@@ -129,7 +141,7 @@
             }
 
             function fallback(reason) {
-                if (!current()) return cancel();
+                if (!current(true)) return cancel();
                 finish();
                 status = reason;
                 // No second attempt if the master itself fails.
@@ -161,24 +173,25 @@
             function choose(text) {
                 if (!current()) return cancel();
                 var selected = playlist.select(master.href, text);
-                if (!selected || !hdr.isImplicitVideoStreamCopy(source, selected)) return fallback('master');
+                // Track selection and delivery can change in place during fetch.
+                if (!selected || !eligibleTracks(source, selected)) return fallback('master');
                 clearTimeout(timer);
                 timer = setTimeout(function () { fallback('retry'); }, HDR_HLS_START_TIMEOUT_MS);
-                var previous = expected;
                 expected = selected + fragment;
                 status = 'selected';
                 video.addEventListener('error', onError, true);
                 video.addEventListener('playing', onPlaying);
+                // A throw, rejection or timeout can precede the src assignment.
+                // Once assigned, clearing the source must never revive playback.
+                awaitingAssignment = true;
                 try {
-                    Promise.resolve(start(expected)).then(function (value) {
+                    var attempt = start(expected);
+                    awaitingAssignment = video.src === originalSrc;
+                    Promise.resolve(attempt).then(function (value) {
                         finish();
                         resolve(value);
                     }, failed);
-                } catch (error) {
-                    // A synchronous src setter failure leaves the old value in place.
-                    if (video.src === previous) expected = previous;
-                    failed(error);
-                }
+                } catch (error) { failed(error); }
             }
 
             timer = setTimeout(function () { fallback('timeout'); }, HDR_HLS_LOOKUP_TIMEOUT_MS);

@@ -93,6 +93,22 @@ for (const [previous, selected, dim] of [['HDR10', 'SDR', false], ['SDR', 'HDR10
     assert.strictEqual(runtime.isHdrDimmed(), false, 'new playback during the exit delay must replace the old title');
 }
 
+for (const timing of ['before', 'after', 'cancelled']) {
+    const runtime = loadInjectedRuntime();
+    const shell = runtime.nativeShell;
+    shell.enableFullscreen();
+    shell.disableFullscreen();
+    const respond = playbackInfo(runtime);
+    if (timing !== 'after') respond('HDR10', 'Transcode');
+    runtime.clock.tick(bundleConstant('EXIT_TO_IDLE_TIMEOUT') + 1);
+    if (timing === 'after') respond('HDR10', 'Transcode');
+    if (timing === 'cancelled') shell.hideMediaSession();
+    shell.enableFullscreen();
+    sessions(runtime)(true);
+    assert.strictEqual(runtime.isHdrDimmed(), timing !== 'cancelled',
+        'keep the new PlaybackInfo across the old exit timer until explicitly stopped: ' + timing);
+}
+
 for (const reverse of [false, true]) {
     const runtime = loadInjectedRuntime();
     playbackInfo(runtime)('HDR10');

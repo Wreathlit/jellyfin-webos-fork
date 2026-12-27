@@ -675,12 +675,6 @@
         return null;
     }
 
-    function getMediaSourceVideoCodec(mediaSource) {
-        var stream = getMediaSourceVideoStream(mediaSource);
-        var codec = stream && (stream.Codec || stream.codec);
-        return codec ? codec.toString().toLowerCase() : '';
-    }
-
     function getCodecOptionQueryValue(url, codec, option) {
         var qualifiers = [codec];
         if (codec === 'hevc') {
@@ -953,6 +947,18 @@
         return false;
     }
 
+    // The playlist selector checks the advertised output codecs separately.
+    // Explicit copy and implicit copy must obey the same source constraints.
+    function getCopyableVideoCodec(mediaSource, url) {
+        if (isExplicitFalsePlaybackQueryValue(getQueryParameterValue(url, 'allowVideoStreamCopy'))) {
+            return '';
+        }
+        var videoStream = getMediaSourceVideoStream(mediaSource);
+        var codec = videoStream && (videoStream.Codec || videoStream.codec);
+        codec = codec ? codec.toString().toLowerCase() : '';
+        return codec && !hasStreamCopyBlockingRequest(mediaSource, videoStream, codec, url) ? codec : '';
+    }
+
     function isImplicitVideoStreamCopy(mediaSource, url) {
         // PlaybackInfo serializes the chosen target profile into an HLS URL and
         // labels that candidate as Transcode. When the request starts, Jellyfin
@@ -960,18 +966,8 @@
         // those URL constraints and can replace the video codec with `copy`.
         // TranscodeReasons describe why raw direct play failed; TryStreamCopy
         // does not read them, so they must not be used as a video-encode gate.
-        var allowVideoStreamCopy = getQueryParameterValue(url, 'allowVideoStreamCopy');
-        if (isExplicitFalsePlaybackQueryValue(allowVideoStreamCopy)) {
-            return false;
-        }
-
-        var videoStream = getMediaSourceVideoStream(mediaSource);
-        var sourceVideoCodec = getMediaSourceVideoCodec(mediaSource);
-        if (!videoStream || !sourceVideoCodec
-            || hasStreamCopyBlockingRequest(mediaSource, videoStream, sourceVideoCodec, url)) {
-            return false;
-        }
-
+        var sourceVideoCodec = getCopyableVideoCodec(mediaSource, url);
+        if (!sourceVideoCodec) return false;
         var targetVideoCodecs = parseNormalizedDelimitedList(getQueryParameterValue(url, 'VideoCodec'));
         for (var i = 0; i < targetVideoCodecs.length; i++) {
             if (targetVideoCodecs[i] === sourceVideoCodec) {
@@ -1138,6 +1134,7 @@
         toArray: toArray,
         normalizePlaybackVideoDelivery: normalizePlaybackVideoDelivery,
         isPlaybackVideoCopiedOrDirect: isPlaybackVideoCopiedOrDirect,
+        getCopyableVideoCodec: getCopyableVideoCodec,
         isImplicitVideoStreamCopy: isImplicitVideoStreamCopy,
         getPlaybackVideoDeliveryFromTranscodingUrl: getPlaybackVideoDeliveryFromTranscodingUrl,
         getPlaybackVideoDeliveryFromMediaSource: getPlaybackVideoDeliveryFromMediaSource,

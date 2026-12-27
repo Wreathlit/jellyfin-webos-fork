@@ -67,8 +67,11 @@ offer a single [eligible HDR stream](playback-diagnostics.md#hdr-hls-selection),
 the Jellyfin Web 12.4 native player hook passes its URL to the video
 element while keeping the master URL in the player. It preserves
 the resume time and bitrate budget. If the variant fails to start, the
-player retries the master once. Exiting or switching sources cancels
-pending work. See the [G6 results at 120 Mbps](playback-diagnostics.md#lg-g6-hdr-hls-test).
+player retries the master once. Explicit exits cancel pending work even
+before the first fullscreen announcement. The previous title's delayed
+transition to idle preserves a new lookup and its PlaybackInfo. See the
+[G6 results at 120 Mbps](playback-diagnostics.md#lg-g6-hdr-hls-test) and
+the [rapid restart trace](playback-diagnostics.md#lg-g6-rapid-hdr-restart).
 
 **Burn-in.** The native `subtitleburnin` mode limits which External
 profiles the fork offers. `all` and `allcomplexformats` exclude both ASS/SSA
@@ -126,6 +129,35 @@ errors without interrupting playback. XHR must apply corrections at
   misses, inspect the actual player constructor, loader assignments and
   worker imports before changing the match. Unknown scripts should load
   unchanged.
+
+## Proposed refactoring sequence
+
+After the [G6 HDR HLS test](playback-diagnostics.md#lg-g6-hdr-hls-test),
+move one small part of phase 5 ahead of phase 4. Adding a module currently
+requires coordinated edits to the shell, the test harness and the asset
+check. Keep each step independently testable and reversible.
+
+1. **Shared injection list.** Use `injectedScriptUrls` in the shell as the
+   source for the harness and asset checks. Retain independent checks for
+   completeness, duplicates, dependency order and out-of-order downloads.
+   Comparing two lists derived from the same input cannot catch omissions.
+2. **Phase 4, playback and subtitles.** Extract subtitle request diagnostics
+   first, then the script inspection queue. Keep one transform for a player
+   chunk shared by HDR HLS and PGS. Separate PGS and ASS state behind one
+   Worker wrapper so listener order and disposal stay predictable. Move
+   Fetch/XHR handling last. Keep one owner for playback identity, including
+   early exits, rapid restarts and late responses from the previous title.
+3. **Phase 5, shell and DOM.** Reuse the saved server list within each refresh,
+   scan each quality menu once per mutation batch and ignore unrelated
+   settings mutations. Measure operation counts before splitting the server
+   picker, connection handling and iframe bridge into separate files.
+   Preserve the existing connection cancellation and origin checks.
+
+For phase 4, repeat the two-PGS-to-ASS test, rapid HDR restarts, fallback
+to the master and the HDR-to-SDR switch. For phase 5, check Auto and fixed
+qualities, low-bitrate menus, focus after discovery, cancelled connections
+and server switching. Use the G6 to assess responsiveness. DOM and storage
+operation counts alone cannot establish a frame rate improvement.
 
 ## Change and test checklist
 

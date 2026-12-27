@@ -37,7 +37,7 @@
         return (query.allowvideostreamcopy === undefined || /^(true|1)$/i.test(query.allowvideostreamcopy))
             && !/^(false|0)$/i.test(query.enableautostreamcopy)
             && !/^(encode|hls)$/i.test(query.subtitlemethod)
-            && /(^|,)(hevc|h265|copy)(,|$)/i.test(query.videocodec);
+            && (/^copy$/i.test(query.videocodec) || /(^|,)(hevc|h265)(,|$)/i.test(query.videocodec));
     }
 
     function sameRequest(master, child) {
@@ -104,5 +104,11 @@
         }
     }
 
-    Runtime.define('playback.hdrHlsPlaylist', { select: select });
+    Runtime.define('playback.hdrHlsPlaylist', {
+        acceptsMaster: function (master) {
+            var request = parameters(master);
+            return !!request && canCopy(request);
+        },
+        select: select
+    });
 })(window);
