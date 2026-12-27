@@ -288,11 +288,18 @@
     function formatPgsLine(subtitles) {
         if (!subtitles.showLegacyPgsFeatures) {
             var line = 'PGS backend=' + subtitles.pgsRendererBackend;
+            var patches = subtitles.libbitsubPatches;
+            if (patches) {
+                line += ' player=' + patches.player + ' loader=' + patches.loader + ' glue=' + patches.glue;
+            }
             var load = subtitles.libbitsubPgsLoad;
             if (load) {
+                var done = load.doneMs === null ? 'loading' : load.doneMs + 'ms';
+                if (load.cancelled) done = 'cancelled';
+                if (load.failed) done = 'error';
                 line += ' indexed=' + load.count
                     + ' first=' + (load.firstMs === null ? '-' : load.firstMs + 'ms')
-                    + ' done=' + (load.failed ? 'error' : load.doneMs === null ? 'loading' : load.doneMs + 'ms')
+                    + ' done=' + done
                     + ' worker=' + load.worker;
             }
             return line;

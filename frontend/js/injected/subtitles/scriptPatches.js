@@ -356,27 +356,69 @@
         if (!text || !containsAll(text, ['PgsParser', 'VobSubParser', '__wbg_init', 'core-js/modules/'])) {
             return text;
         }
-        return text.replace(/\bimport\s*(['"])core-js\/modules\/[\w.-]+\.js\1\s*;/g, '');
+        var patched = text.replace(/\bimport\s*(['"])core-js\/modules\/[\w.-]+\.js\1\s*;/g, '');
+        // Never send a partial rewrite with unresolved imports to a blob worker.
+        return patched.indexOf('core-js/modules/') === -1 ? patched : text;
     }
 
-    function isLibbitsubPgsPlayer(text) {
-        return !!text && containsAll(text, ['[libbitsub] pgs', 'renderPgs', '.PgsRenderer'])
-            && text.indexOf('WebOSPgsRendererOptions.enableProgressiveLoad') === -1;
-    }
-
-    function patchLibbitsubPgsPlayer(text) {
-        // Wrap just the player-owned PGS instance. The standalone vendor
-        // chunk, VobSub constructor and shared bitmap options stay untouched.
-        return text.replace(/\bnew\s+[\w$]+\.PgsRenderer\(\s*[\w$]+\s*\)/g, function (constructor) {
-            return '(window.WebOSPgsRendererOptions&&window.WebOSPgsRendererOptions.enableProgressiveLoad'
-                + '||function(r){return r})(' + constructor + ')';
-        });
-    }
-
-    function patchLibbitsubPgsDownload(text) {
-        if (!text || !containsAll(text, ['loadPgsStreaming', 'beginPgs', 'appendPgs', 'finishPgs'])) {
-            return text;
+    function patchLibbitsubPgsScriptText(text) {
+        var result = createPgsPatchResult(text);
+        result.progressivePlayer = false;
+        if (!text || text.indexOf('WebOSPgsRendererOptions.enableProgressiveLoad') !== -1
+            || text.indexOf('__webOsPgsSignal') !== -1) {
+            return result;
         }
+        var player = containsAll(text, ['[libbitsub] pgs', 'renderPgs', 'PgsRenderer']);
+        var protocol = containsAll(text, ['loadPgsStreaming', 'beginPgs', 'appendPgs', 'finishPgs']);
+        // A changed worker protocol must still be recognized as an incompatible
+        // loader, especially if the same chunk also contains the player.
+        var loader = protocol || containsAll(text, ['loadPgsBuffer', 'pgsParser', 'RANGE_FALLBACK']);
+        if (!player && !loader) return result;
+        if (loader && !protocol) result.missing.push('libbitsub loader protocol');
+
+        // Jellyfin Web 12.4 ships the player and 1.11 loader separately.
+        // Commit edits per chunk only when every rule made exactly the
+        // expected number of changes. Count during replacement so a match
+        // rejected by a callback cannot masquerade as an installed guard.
+        var patched = text;
+        var counts = {};
+        var expected = {};
+        function replace(name, required, pattern, transform) {
+            expected[name] = required;
+            counts[name] = 0;
+            patched = patched.replace(pattern, function (match) {
+                var replacement = transform.apply(null, arguments);
+                if (replacement !== match) counts[name]++;
+                return replacement;
+            });
+            if (counts[name] !== required) {
+                result.missing.push(name === 'pgsConstructor' ? 'libbitsub PgsRenderer constructor'
+                    : 'libbitsub ' + name + ' ' + counts[name] + '/' + required);
+            }
+        }
+
+        if (player) {
+            replace('pgsConstructor', 1, /\bnew\s+[\w$]+\.PgsRenderer\(\s*[\w$]+\s*\)/g, function (constructor) {
+                return '(window.WebOSPgsRendererOptions&&window.WebOSPgsRendererOptions.enableProgressiveLoad'
+                    + '||function(r){return r})(' + constructor + ')';
+            });
+        }
+        if (loader) patchLibbitsubPgsDownload(text, replace);
+        result.matchReport = {
+            kind: loader ? 'loader' : 'player',
+            matched: result.missing.length === 0,
+            counts: counts,
+            expected: expected
+        };
+        if (result.matchReport.matched) {
+            result.text = patched;
+            result.patched = true;
+            result.progressivePlayer = player;
+        }
+        return result;
+    }
+
+    function patchLibbitsubPgsDownload(text, replace) {
         // 1.11 awaits the shared worker after assigning a session ID. A
         // track switch clears the ID. The main-thread fallback also yields
         // before allocating its parser. Exit via the loader's normal return
@@ -385,30 +427,39 @@
             return text.indexOf('return ' + context + '.a(2)') === -1
                 ? match : match + 'if(this.disposed)return ' + context + '.a(2);';
         }
-        text = text.replace(
+        replace('workerResume', 1,
             /case \d+:(?=return this\.emitWorkerState\(!0,!1,this\.state\.sessionId\),([\w$]+)\.n=\d+,[\w$]+\(\{type:"beginPgs",sessionId:this\.state\.sessionId\}\))/g,
             checkDisposed
-        ).replace(
+        );
+        replace('parserResume', 2,
             /return ([\w$]+)\.n=\d+,this\.yieldToMain\(\);case \d+:(?=(?:return )?this\.pgsParser=new [\w$]+\()/g,
             checkDisposed
-        ).replace(
+        );
+        replace('retryResume', 1,
             /case \d+:(?=return ([\w$]+)\.p=\d+,[\w$]+=\1\.v,[^;]{0,160}this\.emitWarning\([\w$]+\("RANGE_FALLBACK","[^"]*",\{format:"pgs")/g,
             checkDisposed
         );
         // libbitsub's loader already passes options.signal to the probe,
         // stream and range requests. Scope the signal to PGS calls only.
-        text = text.replace(
+        function addSignal(match) {
+            return match + ',signal:this.__webOsPgsSignal';
+        }
+        replace('downloadSignal', 2,
             /preferRange:this\.rangeRequests(?=,onProgress:function\([\w$]+\)\{return [\w$]+\.emitLoadProgress\("pgs",)/g,
-            '$&,signal:this.__webOsPgsSignal'
-        ).replace(
-            /("RANGE_FALLBACK","[^"]*",\{format:"pgs"[^;]{0,240}\{preferRange:this\.rangeRequests)(?=\})/g,
-            '$1,signal:this.__webOsPgsSignal'
+            addSignal
+        );
+        replace('retrySignal', 1,
+            /"RANGE_FALLBACK","[^"]*",\{format:"pgs"[^;]{0,240}\{preferRange:this\.rangeRequests(?=\})/g,
+            addSignal
         );
         // The main-thread retry schedules a second suspension *after* parser
         // allocation. Resolve its promise even when dispose() cleared the parser.
-        text = text.replace(
+        replace('idleGuard', 1,
             /(new Promise\(\(function\(([\w$]+)\)\{)(\("undefined"!=typeof requestIdleCallback[^;]{0,300}?\(\(function\(\)\{)(?=var [\w$]+=([\w$]+)\.pgsParser\.load\()/g,
-            '$1var webOsParser=$4.pgsParser;$3if($4.disposed||!webOsParser||$4.pgsParser!==webOsParser)return $2();'
+            function (match, prefix, resolve, schedule, self) {
+                return prefix + 'var webOsParser=' + self + '.pgsParser;' + schedule
+                    + 'if(' + self + '.disposed||!webOsParser||' + self + '.pgsParser!==webOsParser)return ' + resolve + '();';
+            }
         );
         // The compiled range loader retains its last { data, ... } result
         // in the generator helper's closure. Keep the consumer's local byte
@@ -417,10 +468,11 @@
         function release(match, result) {
             return match + result + '.data=null,';
         }
-        return text.replace(
+        replace('downloadRelease', 2,
             /([\w$]+)=[\w$]+\.v,[\w$]+=\1\.data,[\w$]+=\1\.strategy,[\w$]+=\1\.rangeSupported,[\w$]+=\1\.total,(?=![\w$]+\|\|!this\.state\.sessionId|this\.emitLoadProgress\("pgs",)/g,
             release
-        ).replace(
+        );
+        replace('retryRelease', 1,
             /([\w$]+)=[\w$]+\.v,([\w$]+)=\1\.data,(?=[\w$]+\.n=\d+,this\.loadPgsBuffer\(\2,!1\))/g,
             release
         );
@@ -430,17 +482,9 @@
         var classification = classifyPgsRendererBackend(text, options && options.url);
         var pgsBackend = classification.backend;
         var ass = patchAssRendererScriptText(text, options);
-        var pgs;
-        if (pgsBackend === PGS_BACKEND_LIBBITSUB) {
-            var expectedPlayer = isLibbitsubPgsPlayer(ass.text);
-            var player = expectedPlayer ? patchLibbitsubPgsPlayer(ass.text) : ass.text;
-            pgs = createPgsPatchResult(patchLibbitsubPgsDownload(player));
-            pgs.patched = pgs.text !== ass.text;
-            pgs.progressivePlayer = player !== ass.text;
-            if (expectedPlayer && !pgs.progressivePlayer) pgs.missing.push('libbitsub PgsRenderer constructor');
-        } else {
-            pgs = patchPgsRendererScriptText(ass.text, options);
-        }
+        var pgs = pgsBackend === PGS_BACKEND_LIBBITSUB
+            ? patchLibbitsubPgsScriptText(ass.text)
+            : patchPgsRendererScriptText(ass.text, options);
 
         return {
             text: pgs.text,

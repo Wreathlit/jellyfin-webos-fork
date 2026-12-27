@@ -55,21 +55,114 @@ class Renderer {
     }
 }
 
-// Exercise just the 1.11 generator boundaries where a track can be discarded.
+// Keep the generator boundaries in one chunk, as they ship in 1.11. Each
+// function remains separately callable so the tests can suspend at a precise
+// point without a real decoder, network request or frame loop.
+const loaderSource = 'var methods=["loadPgsStreaming","beginPgs","appendPgs","finishPgs"];'
+    + 'function requestPgs(url,get){return get(url,{preferRange:this.rangeRequests,onProgress:function(e){return r.emitLoadProgress("pgs",e,r.state.timestamps.length)}})}'
+    + 'function requestFull(url,get){return get(url,{preferRange:this.rangeRequests,onProgress:function(e){return b.emitLoadProgress("pgs",e,b.state.timestamps.length)}})}'
+    + 'function requestRetry(e,t,get){var v,r=false;switch(e.n){case 15:return e.p=15,v=e.v,r&&(this.state.useWorker=!1),this.emitWarning(f("RANGE_FALLBACK","retry",{format:"pgs"})),e.n=16,get(t,{preferRange:this.rangeRequests});case 16:return e.a(2)}}'
+    + 'function idle(r,t){return new Promise((function(done){("undefined"!=typeof requestIdleCallback?function(e){return requestIdleCallback(e)}:function(e){return setTimeout(e,0)})((function(){var n=r.pgsParser.load(t);r.count=n,done()}))}))}'
+    + 'function other(){return {preferRange:this.rangeRequests,onProgress:function(e){return r.emitLoadProgress("vobsub",e,r.state.timestamps.length)}}}'
+    + 'function load(e){var a,s,o,u,c,r=true;if(a=e.v,s=a.data,o=a.strategy,u=a.rangeSupported,c=a.total,!r||!this.state.sessionId)return;'
+    + 'return [s.byteLength,o,u,c]}'
+    + 'function retry(e){var h,p;return h=e.v,p=h.data,e.n=17,this.loadPgsBuffer(p,!1)}'
+    + 'function regular(e){var t,r,n,i,a;return t=e.v,r=t.data,n=t.strategy,i=t.rangeSupported,a=t.total,this.emitLoadProgress("pgs",{loaded:r.byteLength})}'
+    + 'function vobsub(e){var t,r,n,i,a;return t=e.v,r=t.data,n=t.strategy,i=t.rangeSupported,a=t.total,this.emitLoadProgress("vobsub",{loaded:r.byteLength})}'
+    + 'function resume(ctx,send){switch(ctx.n){case 2:return this.emitWorkerState(!0,!1,this.state.sessionId),'
+    + 'ctx.n=3,send({type:"beginPgs",sessionId:this.state.sessionId});case 3:return ctx.a(2)}}'
+    + 'function fallback(ctx,Parser){switch(ctx.n){case 0:return ctx.n=1,this.yieldToMain();'
+    + 'case 1:this.pgsParser=new Parser();case 2:return ctx.a(2)}}'
+    + 'function mainFallback(ctx,Parser){switch(ctx.n){case 0:return ctx.n=1,this.yieldToMain();'
+    + 'case 1:return this.pgsParser=new Parser();case 2:return ctx.a(2)}}';
+
+function playerWithLoader() {
+    const runtime = player();
+    const script = runtime.createElement('script');
+    script.src = 'https://server.example/web/node_modules.libbitsub.123abc.chunk.js';
+    runtime.document.head.appendChild(script);
+    const xhr = runtime.state.xhrRequests[1];
+    assert.ok(xhr, 'the 12.4 player needs the vendor download path inspected too');
+    xhr.respond(200, loaderSource);
+    const inline = runtime.document.head.children.find(node => node.text && node.text.includes('function retry'));
+    assert.ok(inline, 'the compiled loader should have been patched');
+    vm.runInContext(inline.text, runtime.context);
+    return runtime;
+}
+
+{
+    const runtime = player();
+    const patches = runtime.window.__JellyfinWebOSPatchRuntime.get('subtitles.scriptPatches');
+    const patch = text => patches.patchSubtitleRendererScriptText(text, { url: '/libbitsub.abc.js' });
+    const expected = {
+        workerResume: 1, parserResume: 2, retryResume: 1, downloadSignal: 2,
+        retrySignal: 1, idleGuard: 1, downloadRelease: 2, retryRelease: 1
+    };
+    const output = patch(loaderSource);
+    const report = output.pgs.matchReport;
+    assert.ok(report, 'a recognized PGS loader should report each applied rule');
+    assert.strictEqual(report.kind, 'loader');
+    assert.strictEqual(report.matched, true);
+    assert.deepStrictEqual({ ...report.expected }, expected);
+    assert.deepStrictEqual({ ...report.counts }, expected);
+    assert.strictEqual(output.pgs.missing.length, 0);
+    const again = patch(output.text);
+    assert.strictEqual(again.text, output.text);
+    assert.strictEqual(again.pgs.missing.length, 0);
+    assert.strictEqual(again.pgs.matchReport, undefined);
+
+    // A bundler may ship the constructor and its download code together.
+    const combined = 'function renderPgs(e,o){console.debug("[libbitsub] pgs");return new e.PgsRenderer(o)}' + loaderSource;
+    const both = patch(combined);
+    assert.ok(both.pgs.progressivePlayer);
+    assert.deepStrictEqual({ ...both.pgs.matchReport.counts }, { pgsConstructor: 1, ...expected });
+    assert.strictEqual(patch(both.text).text, both.text);
+    const outdated = combined.replace('yieldToMain();case', 'yieldToMain(); case');
+    const result = patch(outdated);
+    assert.strictEqual(result.text, outdated);
+    assert.strictEqual(result.pgs.progressivePlayer, false, 'a rejected loader must not activate a bundled constructor');
+    const changedProtocol = combined.replace('appendPgs', 'appendSegment');
+    const incompatible = patch(changedProtocol);
+    assert.strictEqual(incompatible.text, changedProtocol, 'a renamed worker message must reject even an otherwise matching loader');
+    assert.strictEqual(incompatible.pgs.matchReport.matched, false);
+    assert.ok(incompatible.pgs.missing.length);
+
+    // All inputs still compile. A change in one rule must roll back every
+    // PGS edit, including changes that would have matched earlier in the file.
+    for (const [name, actual, input] of [
+        ['workerResume', 0, loaderSource.replace('(!0,!1,', '(true,false,')],
+        ['workerResume', 0, loaderSource.replaceAll('beginPgs', 'startPgs')],
+        ['parserResume', 1, loaderSource.replace('yieldToMain();case', 'yieldToMain(); case')],
+        ['retryResume', 0, loaderSource.replace('return e.p=15', 'return e.p = 15')],
+        ['downloadSignal', 1, loaderSource.replace('onProgress:function', 'onProgress: function')],
+        ['retrySignal', 0, loaderSource.replace('get(t,{preferRange:', 'get(t,{preferRange: ')],
+        ['idleGuard', 0, loaderSource.replace('var n=r.pgsParser', 'var n = r.pgsParser')],
+        ['downloadRelease', 1, loaderSource.replace('a.rangeSupported,c', 'a.rangeSupported, c')],
+        ['retryRelease', 0, loaderSource.replace('this.loadPgsBuffer(p,!1)', 'this.loadPgsBuffer(p,false)')],
+        ['workerResume', 0, loaderSource.replaceAll('return ctx.a(2)', 'return ctx.a( 2 )')],
+        ['downloadSignal', 3, loaderSource + 'function extra(){return {preferRange:this.rangeRequests,onProgress:function(e){return x.emitLoadProgress("pgs",e)}}}']
+    ]) {
+        new vm.Script(input);
+        const rejected = patch(input);
+        assert.strictEqual(rejected.text, input, name);
+        assert.strictEqual(rejected.pgs.patched, false);
+        assert.strictEqual(rejected.pgs.matchReport.matched, false);
+        assert.strictEqual(rejected.pgs.matchReport.counts[name], actual);
+        assert.strictEqual(rejected.pgs.matchReport.expected[name], expected[name]);
+        assert.ok(rejected.pgs.missing.some(label => label.includes(name)), name);
+    }
+
+    const script = runtime.createElement('script');
+    script.src = 'https://server.example/web/node_modules.libbitsub.changed.chunk.js';
+    runtime.document.head.appendChild(script);
+    runtime.state.xhrRequests[1].respond(200, loaderSource.replace('(!0,!1,', '(true,false,'));
+    assert.ok(runtime.document.head.children.includes(script), 'load the original vendor script on mismatch');
+}
+
 // The initial download and retry share a per-renderer signal, never VobSub's.
 module.exports = async function checkInterruptedDownloads() {
-    const runtime = player();
+    const runtime = playerWithLoader();
     runtime.window.AbortController = AbortController;
-    const patches = runtime.window.__JellyfinWebOSPatchRuntime.get('subtitles.scriptPatches');
-    const source = 'var methods=["loadPgsStreaming","beginPgs","appendPgs","finishPgs"];'
-        + 'function load(url,get){return get(url,{preferRange:this.rangeRequests,onProgress:function(e){return r.emitLoadProgress("pgs",e,r.state.timestamps.length)}})}'
-        + 'function retry(e,t,get){var v,r=false;switch(e.n){case 15:return e.p=15,v=e.v,r&&(this.state.useWorker=!1),this.emitWarning(f("RANGE_FALLBACK","retry",{format:"pgs"})),e.n=16,get(t,{preferRange:this.rangeRequests});case 16:return e.a(2)}}'
-        + 'function idle(r,t){return new Promise((function(done){("undefined"!=typeof requestIdleCallback?function(e){return requestIdleCallback(e)}:function(e){return setTimeout(e,0)})((function(){var n=r.pgsParser.load(t);r.count=n,done()}))}))}'
-        + 'function other(){return {preferRange:this.rangeRequests,onProgress:function(e){return r.emitLoadProgress("vobsub",e,r.state.timestamps.length)}}}';
-    const patch = text => patches.patchSubtitleRendererScriptText(text, { url: '/libbitsub.abc.js' }).text;
-    const output = patch(source);
-    assert.strictEqual(patch(output), output);
-    vm.runInContext(output, runtime.context);
     const calls = [];
     class Loader extends Renderer {
         onLoaded() { calls.push('loaded'); }
@@ -80,12 +173,13 @@ module.exports = async function checkInterruptedDownloads() {
     const first = open();
     const next = open();
     const get = (_, options) => options.signal;
-    const signal = runtime.context.load.call(first, 'a', get);
-    const otherSignal = runtime.context.load.call(next, 'b', get);
+    const signal = runtime.context.requestPgs.call(first, 'a', get);
+    const otherSignal = runtime.context.requestPgs.call(next, 'b', get);
     assert.ok(signal && !signal.aborted);
+    assert.strictEqual(runtime.context.requestFull.call(first, 'a', get), signal);
     assert.strictEqual(runtime.context.other.call(first).signal, undefined);
     runtime.context.f = () => 'retry';
-    const retry = () => runtime.context.retry.call(first, { n: 15, a: () => 'done' }, 'a', get);
+    const retry = () => runtime.context.requestRetry.call(first, { n: 15, a: () => 'done' }, 'a', get);
     assert.strictEqual(retry(), signal);
     let scheduled;
     runtime.context.requestIdleCallback = cb => { scheduled = cb; };
@@ -111,23 +205,9 @@ module.exports = async function checkInterruptedDownloads() {
 };
 
 {
-    const runtime = player();
-    const script = runtime.createElement('script');
-    script.src = 'https://server.example/web/node_modules.libbitsub.123abc.chunk.js';
-    runtime.document.head.appendChild(script);
-    const xhr = runtime.state.xhrRequests[1];
-    assert.ok(xhr, 'the 12.4 player needs the vendor download path inspected too');
+    const runtime = playerWithLoader();
     // A transpiled generator retains its last result in a module closure.
     // Keep that reference alive across disposal as it was on the TV.
-    const source = 'var formats=["beginPgs","appendPgs","finishPgs","loadPgsStreaming"];'
-        + 'function load(e){var a,s,o,u,c,r=true;if(a=e.v,s=a.data,o=a.strategy,u=a.rangeSupported,c=a.total,!r||!this.state.sessionId)return;'
-        + 'return [s.byteLength,o,u,c]}'
-        + 'function retry(e){var h,p;return h=e.v,p=h.data,e.n=17,this.loadPgsBuffer(p,!1)}'
-        + 'function regular(e){var t,r,n,i,a;return t=e.v,r=t.data,n=t.strategy,i=t.rangeSupported,a=t.total,this.emitLoadProgress("pgs",{loaded:r.byteLength})}'
-        + 'function vobsub(e){var t,r,n,i,a;return t=e.v,r=t.data,n=t.strategy,i=t.rangeSupported,a=t.total,this.emitLoadProgress("vobsub",{loaded:r.byteLength})}';
-    xhr.respond(200, source);
-    const inline = runtime.document.head.children.find(node => node.text && node.text.includes('function retry'));
-    vm.runInContext(inline ? inline.text : source, runtime.context);
     const bytes = new Uint8Array([8, 9]);
     const result = () => ({ data: bytes, strategy: 'range-chunks', rangeSupported: true, total: 2 });
     const receiver = { state: { sessionId: 'new' }, loadPgsBuffer: p => p, emitLoadProgress: (_, p) => p.loaded };
@@ -146,18 +226,7 @@ module.exports = async function checkInterruptedDownloads() {
 }
 
 {
-    const runtime = player();
-    const script = runtime.createElement('script');
-    script.src = 'https://server.example/web/node_modules.libbitsub.123abc.chunk.js';
-    runtime.document.head.appendChild(script);
-    const source = 'var methods=["loadPgsStreaming","appendPgs","finishPgs"];'
-        + 'function resume(ctx,send){switch(ctx.n){case 2:return this.emitWorkerState(!0,!1,this.state.sessionId),'
-        + 'ctx.n=3,send({type:"beginPgs",sessionId:this.state.sessionId});case 3:return ctx.a(2)}}'
-        + 'function fallback(ctx,Parser){switch(ctx.n){case 0:return ctx.n=1,this.yieldToMain();'
-        + 'case 1:this.pgsParser=new Parser();case 2:return ctx.a(2)}}';
-    runtime.state.xhrRequests[1].respond(200, source);
-    const inline = runtime.document.head.children.find(node => node.text && node.text.includes('function resume'));
-    vm.runInContext(inline ? inline.text : source, runtime.context);
+    const runtime = playerWithLoader();
     const calls = [];
     const renderer = { state: { sessionId: null }, disposed: true, emitWorkerState() { calls.push('starting'); } };
     const resume = () => runtime.context.resume.call(renderer, { n: 2, a: op => calls.push(op) },
@@ -168,11 +237,14 @@ module.exports = async function checkInterruptedDownloads() {
         class { constructor() { calls.push('main'); } });
     fallback();
     assert.deepStrictEqual(calls, [2, 2], 'worker init failure must not allocate a parser after disposal');
+    runtime.context.mainFallback.call(renderer, { n: 1, a: op => calls.push(op) },
+        class { constructor() { calls.push('retry'); } });
+    assert.deepStrictEqual(calls, [2, 2, 2], 'the main-thread retry also yields before parser allocation');
     renderer.disposed = false;
     renderer.state.sessionId = 'active';
     resume();
     fallback();
-    assert.deepStrictEqual(calls, [2, 2, 'starting', 'beginPgs', 'active', 'main', 2]);
+    assert.deepStrictEqual(calls, [2, 2, 2, 'starting', 'beginPgs', 'active', 'main', 2]);
 }
 
 {
@@ -269,6 +341,8 @@ module.exports = async function checkInterruptedDownloads() {
     const overlay = runtime.document.querySelector('.webos-playback-diagnostics-overlay');
     assert.match(overlay.textContent, /first=150ms done=loading worker=ready/);
     next.dispose();
+    runtime.clock.tick(600);
+    assert.match(overlay.textContent, /done=cancelled/);
     assert.deepStrictEqual(released, ['first', 'next']);
 
     const fallback = open();

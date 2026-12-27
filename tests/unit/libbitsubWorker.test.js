@@ -58,9 +58,11 @@ function js(source) {
 
 module.exports = async () => {
     {
-        const { worker, blobs, events, requests, flushPromises } = setup();
+        const { worker, blobs, events, requests, flushPromises, window } = setup();
         worker.postMessage(init, []);
         await flushPromises();
+        const diagnostics = window.__JellyfinWebOSPatchRuntime.get('subtitles.runtime').getDiagnostics();
+        assert.equal(diagnostics.libbitsubPatches.glue, 'ok');
         assert.equal(worker.posted.length, 1);
         const [sent] = worker.posted;
         assert.equal(sent.glueUrl, 'blob:local-1', 'a broken module cannot be imported by the standalone worker');
@@ -140,6 +142,7 @@ module.exports = async () => {
     for (const respond of [
         async () => js(bindings),
         async () => js('import"core-js/modules/es.symbol.js";export default 1;'),
+        async () => js('import helper from "core-js/modules/unknown.js";' + broken),
         async () => new Response(broken, { headers: { 'Content-Type': 'text/plain' } }),
         async () => { throw new Error('offline'); }
     ]) {

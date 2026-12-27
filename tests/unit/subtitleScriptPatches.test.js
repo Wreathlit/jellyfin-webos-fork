@@ -130,12 +130,38 @@ assert(patches, 'subtitles.scriptPatches should register');
     assert.strictEqual(unknown.text, changed, 'keep unknown constructor signatures unchanged');
     assert.strictEqual(unknown.pgs.progressivePlayer, false);
     assert.ok(unknown.pgs.missing.includes('libbitsub PgsRenderer constructor'));
+    assert.strictEqual(unknown.pgs.matchReport.kind, 'player');
+    assert.strictEqual(unknown.pgs.matchReport.matched, false);
+    assert.deepStrictEqual({ ...unknown.pgs.matchReport.counts }, { pgsConstructor: 0 });
+    assert.deepStrictEqual({ ...unknown.pgs.matchReport.expected }, { pgsConstructor: 1 });
+    const duplicate = prefix + '(options)};function extra(){return new lib.PgsRenderer(other)}';
+    const ambiguous = patches.patchSubtitleRendererScriptText(duplicate);
+    assert.strictEqual(ambiguous.text, duplicate);
+    assert.strictEqual(ambiguous.pgs.matchReport.counts.pgsConstructor, 2);
+    assert.strictEqual(ambiguous.pgs.matchReport.matched, false);
+    assert.strictEqual(ambiguous.pgs.progressivePlayer, false);
+    assert.ok(ambiguous.pgs.missing.length);
     const supported = patches.patchSubtitleRendererScriptText(prefix + '(options)}');
     assert.strictEqual(supported.pgs.patched, true);
+    assert.strictEqual(supported.pgs.matchReport.matched, true);
+    assert.strictEqual(supported.pgs.matchReport.counts.pgsConstructor, 1);
     assert.strictEqual(supported.pgs.missing.length, 0);
     const repeated = patches.patchSubtitleRendererScriptText(supported.text);
     assert.strictEqual(repeated.text, supported.text);
     assert.strictEqual(repeated.pgs.missing.length, 0, 'skip already patched players without a warning');
+    assert.strictEqual(repeated.pgs.matchReport, undefined);
+}
+
+for (const source of [
+    'var unrelated = true;',
+    'console.debug("[libbitsub] pgs", event);',
+    'function renderPgs(event){console.debug("[libbitsub] pgs", event)}',
+    'beginPgs();appendPgs();finishPgs();',
+    'WORKER_FALLBACK;emitEvent({type:"worker-state"});'
+]) {
+    const result = patches.patchSubtitleRendererScriptText(source, { url: '/web/libbitsub.abc123.js' });
+    assert.strictEqual(result.pgs.matchReport, undefined, 'a backend hint alone is not a loader or player');
+    assert.strictEqual(result.pgs.missing.length, 0);
 }
 
 {

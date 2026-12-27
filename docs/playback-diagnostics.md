@@ -19,7 +19,8 @@ Redact item IDs, file paths and server error text before sharing a photo.
 | High-bitrate file buffers | Try a lower fixed quality. For `RemoteClientBitrateLimit` on a local TV, check how Jellyfin classifies the TV's network. |
 | HDR UI stays bright | Compare `range=` with `video=` and `dim=`. Dimming needs HDR/DV and direct or copied video. An HDR source can still be transcoded. |
 | Subtitles appear twice | Check `burn=` and the server's video path. `on/fixed` means the client corrected a duplicate delivery declaration. `on/skip` means the flag was present but no rewrite was made. |
-| First PGS line is missing | Check subtitle delivery and download status, then see whether `indexed` rises while `done=loading`. |
+| PGS spinner on a first play | Check `sup=waiting` against server extraction logs. For a BDMV, compare the same title and track on replay. |
+| First PGS line is missing | Check `player` and `loader`, then see whether `indexed` rises while `done=loading`. |
 | Only the first dense ASS effect jumps | Compare `warm=` on first playback and after seeking back. Starting directly inside the effect misses the warmup interval. |
 | ASS keeps jumping after PGS | Replay the same ASS scene in a fresh app session. Compare it with the [two-track test](#lg-g6-playback-order-test). |
 
@@ -33,19 +34,27 @@ The draw timings below came from instrumented playback.
 **Delivery.** `subs pgs=` summarizes the first PGS stream on the selected
 source and counts additional PGS tracks. With VobSub only, it shows
 `vobsub:` instead. Flags `u`, `x` and `e` indicate a delivery URL, support
-for external streaming and an external file respectively. `sup=` reports
-the last observed subtitle request, status and byte count when available.
-A failed request warrants checking server extraction logs. Burned-in
+for external streaming and an external file respectively. Burned-in
 subtitles need no client renderer.
+
+**Request.** `sup=` follows the most recently started subtitle request.
+`waiting 42s` means the client is still waiting for response headers.
+This can include server extraction and network delay. After headers arrive,
+look for the HTTP status, size when available and `wait=` in milliseconds.
+Each range request starts a new timer. A `206` alone cannot confirm that
+the whole track loaded. `cancelled` means the request was aborted and
+`err` indicates a failed request without an HTTP status.
 
 **PGS with `libbitsub`.** The backend line shows progress for a recognized
 streaming PGS renderer. Both timers start when the renderer is created.
 
 | Field | Meaning |
 | --- | --- |
+| `player`, `loader` | `ok` means all expected rules matched in that script. `miss` leaves its libbitsub code unchanged. Check the console for the failed rule. `-` means no result yet. |
+| `glue` | `ok` means the worker received patched WASM bindings. `original` uses the vendor URL. `miss` means unresolved imports prevented the rewrite. `-` means no result yet. |
 | `indexed` | Entries parsed so far, including clear events. |
 | `first` | Time to the first nonempty cue, including initial silence and frame preparation. `-` means none yet. |
-| `done` | `loading`, final index time, or `error` on renderer failure. |
+| `done` | `loading`, final index time, `cancelled` if disposed during indexing, or `error` on renderer failure. |
 | `worker` | `starting`, `ready` or `fallback` to the main thread. `-` means no worker event yet. |
 
 **Legacy `libpgs`.** For stale text, check `target=main` and `obj=on`.

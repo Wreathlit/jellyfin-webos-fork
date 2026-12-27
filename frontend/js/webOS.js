@@ -171,10 +171,9 @@
     var playbackStartFallbackTimers = [];
     var playbackStartFallbackGeneration = 0;
     var pgsSubtitleDeliveryDiagnostic = 'none';
-    var pgsSubtitleFetchDiagnostic = 'none';
+    var latestSubtitleRequest = null;
     var playbackTranscodeReasonsDiagnostic = 'none';
     var playbackVideoStreamDiagnostic = 'none';
-    var subtitleBurnInFixDiagnostic = 'none';
     var pauseKeyCompatInitialized = false;
 
     // Five bridge messages have a handler in the shell: AppHost.exit, openUrl,
@@ -330,6 +329,7 @@
         }
         if (nextState !== PlaybackState.PLAYING) {
             playback.request = null;
+            latestSubtitleRequest = null;
             // Keep an already resolved next episode for a matching session
             // announcement. In-flight responses belong to the old playback.
             if (playback.prefetch && !playback.prefetch.pending) playback.prefetch = null;
@@ -345,10 +345,8 @@
         if (nextState === PlaybackState.IDLE) {
             lastPlaybackInfoMaxBitrateItemId = null;
             pgsSubtitleDeliveryDiagnostic = 'none';
-            pgsSubtitleFetchDiagnostic = 'none';
             playbackTranscodeReasonsDiagnostic = 'none';
             playbackVideoStreamDiagnostic = 'none';
-            subtitleBurnInFixDiagnostic = 'none';
             webOSSubtitleRuntime.resetTimingState('playback-idle');
             setCurrentPlaybackItemId(null, null);
             resetPlaybackVideoDelivery('playback-idle');
@@ -375,8 +373,8 @@
             hdrItemMetadataLastHint: hdrDetectionItemMetadataLastHint,
             hdrPlaybackUiLastHint: hdrDetectionPlaybackUiLastHint,
             pgsSubtitleDeliveryDiagnostic: pgsSubtitleDeliveryDiagnostic,
-            pgsSubtitleFetchDiagnostic: pgsSubtitleFetchDiagnostic,
-            subtitleBurnInFixDiagnostic: subtitleBurnInFixDiagnostic,
+            pgsSubtitleFetchDiagnostic: formatSubtitleRequest(),
+            subtitleBurnInFixDiagnostic: playback.request && playback.request.burn || 'none',
             playbackTranscodeReasonsDiagnostic: playbackTranscodeReasonsDiagnostic,
             playbackVideoStreamDiagnostic: playbackVideoStreamDiagnostic,
             subtitles: webOSSubtitleRuntime.getDiagnostics()
@@ -1149,6 +1147,7 @@
             playback.prefetch = null;
         }
         if (switching) {
+            latestSubtitleRequest = null;
             mediaItemDynamicRangeInFlight = {};
             clearPlaybackSessionProbeTimers(true);
             if (playbackState === PlaybackState.PLAYING) schedulePlaybackStartFallbackChecks(reason);
@@ -1783,105 +1782,90 @@
         return webOSPlaybackInfoPatches.getUrlPathname(url).toLowerCase().indexOf('/subtitles/') !== -1;
     }
 
-    function recordSubtitleFetchDiagnostic(url, status, bytes, body) {
-        // Full path from /Videos/ onward (query/api_key stripped) so the exact
-        // itemId/mediaSourceId/index/format is visible for comparing a working
-        // vs failing subtitle fetch. On error, append a short response-body
-        // snippet — the server usually states why (e.g. source/stream not found).
-        var path = (url || '').toString();
-        var videosPos = path.toLowerCase().indexOf('/videos/');
-        if (videosPos !== -1) {
-            path = path.substring(videosPos);
-        }
-        var queryPos = path.indexOf('?');
-        if (queryPos !== -1) {
-            path = path.substring(0, queryPos);
-        }
-
-        var parts = [];
-        parts.push(status ? status.toString() : 'err');
-        if (typeof bytes === 'number' && bytes >= 0) {
-            parts.push(bytes.toString() + 'b');
-        }
-        parts.push(path);
-        if (body) {
-            var snippet = body.toString().replace(/\s+/g, ' ').substring(0, 80);
-            if (snippet) {
-                parts.push('| ' + snippet);
-            }
-        }
-        pgsSubtitleFetchDiagnostic = parts.join(' ');
+    function beginSubtitleRequest(url) {
+        // Only the most recently started request can update the overlay.
+        // Retain neither the query string nor the response/renderer.
+        var path = webOSPlaybackInfoPatches.getUrlPathname(url);
+        var videos = path.toLowerCase().indexOf('/videos/');
+        latestSubtitleRequest = {
+            path: videos === -1 ? path : path.substring(videos),
+            started: Date.now(),
+            received: null,
+            status: null,
+            bytes: -1,
+            detail: ''
+        };
+        return latestSubtitleRequest;
     }
 
-    function inspectSubtitleFetchResult(fetchResult, url) {
-        if (!fetchResult || typeof fetchResult.then !== 'function') {
-            return fetchResult;
+    function formatSubtitleRequest() {
+        var request = latestSubtitleRequest;
+        if (!request) return 'none';
+        var wait = Math.max(0, (request.received === null ? Date.now() : request.received) - request.started);
+        var parts = [];
+        if (!request.status) {
+            parts.push('waiting', Math.floor(wait / 1000) + 's');
+        } else {
+            parts.push(request.status);
+            if (request.bytes >= 0) parts.push(request.bytes + 'b');
+            parts.push('wait=' + wait + 'ms');
         }
+        parts.push(request.path);
+        if (request.detail) parts.push('| ' + request.detail);
+        return parts.join(' ');
+    }
 
+    function recordSubtitleError(request, text) {
+        if (request !== latestSubtitleRequest || !text) return;
+        request.detail = text.replace(/\s+/g, ' ').replace(/[?#]\S*/g, '').substring(0, 80);
+    }
+
+    function inspectSubtitleFetchResult(fetchResult, request) {
+        if (!fetchResult || typeof fetchResult.then !== 'function') return fetchResult;
         return fetchResult.then(function (response) {
+            if (request !== latestSubtitleRequest) return response;
+            request.received = Date.now();
+            request.status = response && response.status || 'err';
             try {
-                var status = response && typeof response.status === 'number' ? response.status : 0;
-                var bytes = -1;
                 if (response && response.headers && typeof response.headers.get === 'function') {
-                    var lengthHeader = response.headers.get('Content-Length');
-                    if (lengthHeader) {
-                        var parsedLength = parseInt(lengthHeader, 10);
-                        if (!isNaN(parsedLength)) {
-                            bytes = parsedLength;
-                        }
-                    }
+                    request.bytes = parseInt(response.headers.get('Content-Length'), 10);
                 }
-                recordSubtitleFetchDiagnostic(url, status, bytes, null);
-                if (status >= 400 && response && typeof response.clone === 'function') {
-                    try {
-                        response.clone().text().then(function (text) {
-                            recordSubtitleFetchDiagnostic(url, status, bytes, text);
-                        }, function () {
-                            // Ignore body read errors.
-                        });
-                    } catch (cloneError) {
-                        // Ignore clone failures.
-                    }
+                if (request.status >= 400 && typeof response.clone === 'function') {
+                    response.clone().text().then(function (text) {
+                        recordSubtitleError(request, text);
+                    }, function () { /* The error body is optional. */ });
                 }
             } catch (error) {
                 debugLog('Failed to inspect subtitle fetch response:', error);
             }
             return response;
         }, function (error) {
-            recordSubtitleFetchDiagnostic(url, 0, -1, null);
+            request.received = Date.now();
+            request.status = error && error.name === 'AbortError' ? 'cancelled' : 'err';
             throw error;
         });
     }
 
     function inspectSubtitleXhrResponse(xhr) {
+        var request = xhr.__webOsSubtitleRequest;
+        if (!request || request !== latestSubtitleRequest) return;
+        if (request.received === null) request.received = Date.now();
+        if (request.status === 'cancelled') return;
+        request.status = xhr.status || 'err';
         try {
-            if (!xhr || !isSubtitleDeliveryUrl(xhr.__webOsSubtitleUrl)) {
-                return;
+            var response = xhr.response;
+            if (response && typeof response.byteLength === 'number') {
+                request.bytes = response.byteLength;
+            } else if (response && typeof response.size === 'number') {
+                request.bytes = response.size;
+            } else if (typeof xhr.responseText === 'string') {
+                request.bytes = xhr.responseText.length;
+                if (xhr.status >= 400) recordSubtitleError(request, xhr.responseText);
             }
-            var status = xhr.status || 0;
-            var bytes = -1;
-            var body = null;
-            try {
-                if (xhr.response && typeof xhr.response.byteLength === 'number') {
-                    bytes = xhr.response.byteLength;
-                } else if (xhr.response && typeof xhr.response.size === 'number') {
-                    bytes = xhr.response.size;
-                } else if (typeof xhr.responseText === 'string') {
-                    bytes = xhr.responseText.length;
-                }
-                if (status >= 400 && typeof xhr.responseText === 'string') {
-                    body = xhr.responseText;
-                }
-            } catch (responseError) {
-                bytes = -1;
-            }
-            recordSubtitleFetchDiagnostic(xhr.__webOsSubtitleUrl, status, bytes, body);
-        } catch (error) {
-            // Ignore subtitle diagnostic read errors.
-        }
+        } catch (error) { /* Some binary responses have no readable length. */ }
     }
 
-    function patchBurnedInSubtitleDelivery(payload, source) {
+    function patchBurnedInSubtitleDelivery(payload, source, request) {
         // The returned TranscodingUrl is the only honest signal here: a server
         // that can burn the subtitle in announces it (10.10+ MediaInfoHelper
         // appends `&alwaysBurnInSubtitleWhenTranscoding=true`), and a server
@@ -1890,7 +1874,7 @@
         // would force Encode on those servers and leave no subtitle at all.
         var burnInFromResponse = webOSPlaybackInfoPatches.hasAlwaysBurnInSubtitleTranscodingUrl(payload);
         if (!burnInFromResponse) {
-            subtitleBurnInFixDiagnostic = 'off';
+            request.burn = 'off';
             return false;
         }
 
@@ -1898,7 +1882,7 @@
             source: source,
             debugLog: debugLog
         });
-        subtitleBurnInFixDiagnostic = (changed ? 'on/fixed:' : 'on/skip:') + source;
+        request.burn = (changed ? 'on/fixed:' : 'on/skip:') + source;
         return changed;
     }
 
@@ -1968,7 +1952,7 @@
                 // a playback error. The XHR twin wraps the identical calls.
                 try {
                     applyDynamicRangeFromPlaybackInfo(payload, context, 'playbackinfo-fetch');
-                    return patchBurnedInSubtitleDelivery(payload, 'fetch')
+                    return patchBurnedInSubtitleDelivery(payload, 'fetch', context)
                         ? rebuildPlaybackInfoResponse(response, payload)
                         : response;
                 } catch (error) {
@@ -2078,7 +2062,7 @@
             }
 
             xhr.__webOsPlaybackInfoBurnInHandled = true;
-            if (!patchBurnedInSubtitleDelivery(read.payload, 'xhr')) {
+            if (!patchBurnedInSubtitleDelivery(read.payload, 'xhr', xhr.__webOsPlaybackInfoContext)) {
                 return;
             }
             if (read.live) {
@@ -2281,7 +2265,8 @@
                 }
 
                 if (isSubtitleDeliveryUrl(url)) {
-                    return inspectSubtitleFetchResult(originalFetch.apply(fetchThis, arguments), url);
+                    var subtitle = beginSubtitleRequest(url);
+                    return inspectSubtitleFetchResult(originalFetch.apply(fetchThis, arguments), subtitle);
                 }
 
                 if (webOSPlaybackInfoPatches.isPlaybackInfoUrl(url)) {
@@ -2438,6 +2423,7 @@
                     // Classified once here rather than re-derived from the URL
                     // in setRequestHeader (called per header) and send().
                     this.__webOsIsPlaybackInfo = webOSPlaybackInfoPatches.isPlaybackInfoUrl(requestUrl);
+                    this.__webOsSubtitleRequest = null;
                     this.__webOsSubtitleUrl = isSubtitleDeliveryUrl(requestUrl) ? requestUrl : null;
                     return originalXhrOpen.apply(this, openArgs);
                 };
@@ -2465,10 +2451,23 @@
                         sendArgs = sendArgsCopy;
                     }
 
+                    if (this.__webOsSubtitleUrl) {
+                        this.__webOsSubtitleRequest = beginSubtitleRequest(this.__webOsSubtitleUrl);
+                    }
                     if (this.__webOsSubtitleUrl
                         && !this.__webOsSubtitleLoadendHooked
                         && this.addEventListener) {
                         this.__webOsSubtitleLoadendHooked = true;
+                        this.addEventListener('readystatechange', function () {
+                            var request = this.__webOsSubtitleRequest;
+                            if (request && this.readyState === 2) {
+                                request.received = Date.now();
+                                request.status = this.status || 'receiving';
+                            }
+                        });
+                        this.addEventListener('abort', function () {
+                            if (this.__webOsSubtitleRequest) this.__webOsSubtitleRequest.status = 'cancelled';
+                        });
                         this.addEventListener('loadend', function () {
                             inspectSubtitleXhrResponse(this);
                         });

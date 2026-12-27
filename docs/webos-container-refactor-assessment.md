@@ -79,6 +79,9 @@ including exact signed rotation when a rotation list is present. For UI
 dimming, a matching live `/Sessions` result with `IsVideoDirect` takes
 precedence over a PlaybackInfo prediction. Match the device, item and source
 before applying it. Unknown delivery and video encoding leave dimming off.
+Keep a completed next-episode prediction separate until the matching
+media session starts. Discard late responses on exit, replay or source
+change, including responses for a different version of the same item.
 
 Keep `fetch` and XHR behavior aligned. Check status before reading a
 PlaybackInfo response, preserve unrelated requests and handle inspection
@@ -105,7 +108,10 @@ errors without interrupting playback. XHR must apply corrections at
   and pass the resolved WASM URL. Revoke the temporary module URL on reply,
   retry, error, termination or import timeout. A separate compiled loader
   patch clears the retained PGS download after the consumer takes its byte
-  view. Preserve VobSub and the shared worker.
+  view. Disposing a track aborts its requests, including range retries.
+  Guard pending idle callbacks before touching the parser. Preserve VobSub
+  and the shared worker. If any required rule matches too few or too many
+  times, skip all libbitsub edits for that script.
 - **Legacy `libpgs`.** Keep its main-thread and object reuse fixes separate.
   Bundle contents take precedence over filename hints. If a transform
   misses, inspect the actual player constructor, loader assignments and
@@ -126,7 +132,8 @@ errors without interrupting playback. XHR must apply corrections at
   [runtime harness](../tests/helpers/injectedRuntime.js) provides a
   deterministic clock, DOM and request stubs. Deliver mutation records
   explicitly. Export asynchronous suites as functions or promises so
-  [the runner](../tests/run.js) awaits them.
+  [the runner](../tests/run.js) awaits them. The default timeout for an
+  asynchronous suite is 30 seconds (`WEBOS_TEST_SUITE_TIMEOUT_MS`).
 - **TV checks.** Run `npm run check` and build the IPK. For startup changes,
   test an early, late and missing device callback. For renderer changes,
   repeat the [G6 comparisons](playback-diagnostics.md#lg-g6-pgs-startup-test).

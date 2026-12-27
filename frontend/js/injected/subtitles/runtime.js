@@ -72,6 +72,8 @@
     var pgsScriptModePatchCount = 0;
     var pgsRendererBackend = 'unknown';
     var libbitsubPgsLoad = null;
+    // The player and loader chunks stay installed across playback sessions.
+    var libbitsubPatches = { player: '-', loader: '-', glue: '-' };
     var inspectLibbitsubDownloads = false;
     var libbitsubInitCleanups = new WeakMap();
     // How the current backend was classified: 'url' (script URL hint before the
@@ -252,7 +254,7 @@
         var dispose = renderer.dispose;
         var workerSession = null;
         var startedAt = Date.now();
-        var load = { count: 0, firstMs: null, doneMs: null, failed: false, worker: '-' };
+        var load = { count: 0, firstMs: null, doneMs: null, failed: false, cancelled: false, worker: '-' };
         libbitsubPgsLoad = load;
 
         // init() awaits WASM and a timer before mounting and loading. Range
@@ -281,6 +283,7 @@
             if (download) renderer.__webOsPgsSignal = download.signal;
             renderer.dispose = function () {
                 if (this.disposed) return;
+                if (load.doneMs === null && !load.failed) load.cancelled = true;
                 if (download) download.abort();
                 if (workerSession && this.state && this.state.sessionId === workerSession) {
                     this.state.useWorker = true;
@@ -489,6 +492,13 @@
         }
 
         setPgsRendererBackend(result.pgsBackend, url || 'inline script', result.pgsBackendSource);
+        var report = result.pgs && result.pgs.matchReport;
+        if (report) {
+            var status = report.matched ? 'ok' : 'miss';
+            libbitsubPatches[report.kind] = status;
+            // A single chunk may carry both the player and the loader.
+            if (report.expected.pgsConstructor) libbitsubPatches.player = status;
+        }
         if (result.pgs && result.pgs.progressivePlayer) {
             inspectLibbitsubDownloads = true;
         }
@@ -523,8 +533,7 @@
         }
 
         if (result.pgs && result.pgs.missing && result.pgs.missing.length) {
-            // Not necessarily critical, but always a stale needle: the script
-            // carries the marker and no replacement matched.
+            // A missing or duplicated rule can indicate a changed Web build.
             deps.warnLog('PGS renderer patch did not match ' + (url || 'script') + ':',
                 result.pgs.missing.join(','));
         }
@@ -1198,8 +1207,9 @@
             if (event.data && event.data._id === message._id) cleanup();
         }
 
-        function fallback() {
+        function fallback(reason) {
             if (closed) return;
+            libbitsubPatches.glue = reason === 'miss' ? 'miss' : 'original';
             cleanup();
             post.call(worker, message);
         }
@@ -1220,7 +1230,9 @@
         }).then(function (source) {
             if (closed) return;
             var patched = scriptPatches.patchLibbitsubWorkerGlue(source);
-            if (patched === source) return fallback();
+            if (patched === source) {
+                return fallback(source && source.indexOf('core-js/modules/') !== -1 ? 'miss' : 'original');
+            }
 
             blobUrl = window.URL.createObjectURL(new window.Blob([patched], { type: 'text/javascript' }));
             var init = cloneShallowObject(message);
@@ -1231,6 +1243,7 @@
             // never replay an init that may have succeeded in the worker.
             timer = setTimeout(cleanup, 30000);
             post.call(worker, init);
+            libbitsubPatches.glue = 'ok';
         }).catch(fallback);
     }
 
@@ -1312,6 +1325,7 @@
             assWarmup: assWarmup.status(),
             assTimeSyncFixEnabled: !!deps.getAssTimeSyncFixEnabled(),
             pgsRendererBackend: pgsRendererBackend,
+            libbitsubPatches: libbitsubPatches,
             libbitsubPgsLoad: libbitsubPgsLoad,
             showLegacyPgsFeatures: shouldShowLegacyPgsFeatures(),
             pgsForceMainThread: !!deps.getPgsForceMainThread(),
