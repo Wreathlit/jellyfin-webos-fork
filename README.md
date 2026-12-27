@@ -1,24 +1,23 @@
 # Jellyfin for LG webOS · Wreathlit fork
 
-This fork runs the Jellyfin Web interface served by your Jellyfin server on
-**LG TVs with webOS 5.0 or later**. It adds high-bitrate playback options,
-HDR and Dolby Vision overlay controls, and fixes for ASS animation and PGS
-subtitle startup. It also improves Magic Remote clicks, focus and Pause handling.
+This client runs your server's Jellyfin Web interface on **LG TVs with webOS
+5.0 or later**. It adds high-bitrate quality choices, HDR video copy over HLS,
+HDR and Dolby Vision overlay controls, earlier PGS subtitles and smoother ASS
+animation. It also adjusts Magic Remote clicks, focus and Pause handling.
 
 [Build and install](#build-and-install) · [Playback settings](#playback-settings) ·
-[Diagnostics and G6 tests](docs/playback-diagnostics.md) ·
-[Architecture and maintenance](docs/webos-container-refactor-assessment.md)
+[Troubleshooting](docs/playback-diagnostics.md) · [LG G6 tests](docs/g6-playback-tests.md) ·
+[Architecture and maintenance](docs/architecture.md)
 
-> **Before installing** — This fork uses the official app ID
-> `org.jellyfin.webos`. Installing the IPK replaces an existing installation
-> under that ID. The two builds cannot sit side by side. Look for
-> **webOS playback fixes** in Playback settings to identify this fork.
+> **Installing this fork replaces the app with ID `org.jellyfin.webos`.**
+> It shares the official app ID, so the two builds cannot run side by side.
+> Look for **webOS playback fixes** in Playback settings to identify this fork.
 
 ## Build and install
 
-The [build workflow](.github/workflows/build.yml) publishes the IPK and
-manifest in the `jellyfin_webos` artifact. To build locally, use Node.js
-22 or 24 with npm and run these commands from the repository root.
+Download the `jellyfin_webos` artifact from a successful
+[GitHub Actions run](https://github.com/Wreathlit/jellyfin-webos-fork/actions/workflows/build.yml)
+or build locally with Node.js 22 or 24 and npm. No TV is needed for the build.
 
 ```sh
 npm ci
@@ -28,14 +27,12 @@ npm run package
 npm run manifest
 ```
 
-The build writes `build/org.jellyfin.webos_<version>_all.ipk`.
-The optional manifest step records the IPK filename and SHA-256 hash in
-`build/org.jellyfin.webos.manifest.json`. Building and testing require no TV.
+The package is `build/org.jellyfin.webos_<version>_all.ipk`. The optional
+manifest step writes its filename and SHA-256 to `build/org.jellyfin.webos.manifest.json`.
 
-To install a local build, enable Developer Mode on the TV and pair it with
-the webOS CLI included in the project. The first command lists paired
-devices and can display pairing details. Keep its output private and check
-that the intended TV is the default before deploying.
+Enable Developer Mode and pair the TV with the webOS CLI. With the project
+dependencies installed and the IPK in `build/`, check the default device
+before deploying. Keep the device list private as it can include pairing details.
 
 ```sh
 npm exec -- ares-setup-device --list
@@ -43,64 +40,51 @@ npm run deploy
 npm run launch
 ```
 
-On first launch, choose a discovered server or enter its full URL, for
-example `http://jellyfin.local:8096`. If discovery fails, try the URL first.
-The [upstream README](https://github.com/jellyfin/jellyfin-webos/blob/master/README.md)
+Select a discovered server or enter its full URL, such as `http://jellyfin.local:8096`.
+If discovery fails, try the URL. The [upstream README](https://github.com/jellyfin/jellyfin-webos/blob/master/README.md)
 covers additional SDK and Docker options.
 
 ## Playback settings
 
-Open **Playback** in Jellyfin Web settings and scroll to **webOS playback fixes**.
-The [feature registry](frontend/js/injected/core/features.js) defines the controls.
+Open **Settings → Playback → webOS playback fixes**. Restart playback after
+changing HLS, audio copy or renderer options.
 
-| Control | Default | When to change it |
+| Control | Default | Effect |
 | --- | --- | --- |
-| [Prefer HDR video copy over HLS](docs/playback-diagnostics.md#hdr-hls-selection) | On | For HEVC HDR10/HDR10+ with incompatible audio, prefer the server's HDR copy option. Turn off to compare native HLS selection. |
-| HDR/DV UI brightness | 30% | Adjust the playback UI and ASS/PGS brightness from 5% to 100%. Video pixels stay unchanged. |
-| HDR/DV subtitle opacity | 62% | Adjust ASS/PGS overlay opacity from 25% to 100%. |
-| Allow LPCM/PCM audio copy | Off | Try with a receiver and audio path that support multichannel PCM. Applies to Direct Play only. |
-| Fix ASS time rollback | On | Correct small backward clock samples. Toggle to compare timing jitter. |
-| Disable ASS render-ahead | On | Keep real-time rendering for animated ASS. Turning this off permits the player's frame cache. |
-| Force PGS main-thread renderer | On | Keep enabled with the object reuse fix on legacy `libpgs`. |
-| Patch PGS object reuse | On | Prevent old subtitle images from reappearing on legacy `libpgs`. |
-| Playback diagnostics overlay | Off | Show playback decisions, subtitle progress and timing on the TV. |
+| [Prefer HDR video copy over HLS](docs/playback-diagnostics.md#hdr-hls-selection) | On | Keeps compatible HDR10/HDR10+ video when only audio needs conversion. |
+| HDR/DV UI brightness | 30% | Adjusts the UI and subtitle brightness from 5% to 100% without changing video pixels. |
+| HDR/DV subtitle opacity | 62% | Adjusts ASS and PGS opacity from 25% to 100%. |
+| Allow LPCM/PCM audio copy | Off | Advertises PCM support for Direct Play. Check receiver and ARC/eARC support first. |
+| Fix ASS time rollback | On | Corrects small backward clock samples. |
+| Disable ASS render-ahead | On | Renders animations in real time to avoid replaying cached frames out of sync. |
+| Force PGS main-thread renderer | On | Keeps legacy `libpgs` on the path that supports the object reuse fix. |
+| Patch PGS object reuse | On | Prevents stale images when legacy `libpgs` reuses an object ID. |
+| [Playback diagnostics overlay](docs/playback-diagnostics.md) | Off | Shows playback decisions, subtitle loading and timing. |
 
-Restart playback after changing HLS, audio copy or renderer settings. The two
-legacy PGS controls disappear when the client detects `libbitsub`. Progressive
-PGS loading and ASS font warmup run automatically on compatible players.
+The two legacy PGS switches disappear with `libbitsub`. Progressive PGS
+loading and ASS warmup run automatically on supported players. Jellyfin's
+subtitle burn-in settings still apply.
 
-**Video quality.** The fork adds 80, 95, 100 and 120 Mbps options. The
-in-player menu needs an existing option of at least 60 Mbps to show them.
-Selecting a quality in the player, including **Auto**, stops the startup
-bitrate adjustment for that session. A saved fixed quality also takes
-precedence on later starts. If playback buffers, try a lower fixed rate.
+**Video quality.** The client fills in missing 80, 95, 100 and 120 Mbps
+choices. The in-player list needs an existing option of at least 60 Mbps.
+At startup, Auto can raise a lower request to 120 Mbps and keeps higher
+values. A saved fixed quality takes precedence. Choosing any quality in the
+player, including Auto, ends the adjustment for that session. If playback
+buffers, try a lower fixed rate.
 
-**Subtitle playback.** Jellyfin's native burn-in settings still apply.
-For a missing first subtitle, check `subs pgs=`, `sup=` and `PGS backend=`.
-For a jumpy ASS effect with smooth video, check `warm=` and note whether you
-just played a large PGS track. The [diagnostics guide](docs/playback-diagnostics.md)
-explains both cases and includes repeatable tests on an LG G6.
+## Project and license
 
-## Relationship to upstream
-
-This repository preserves the history of
-[jellyfin/jellyfin-webos](https://github.com/jellyfin/jellyfin-webos).
-Merge `d9dca2f` incorporates upstream `407a130` and
-[PR #331](https://github.com/jellyfin/jellyfin-webos/pull/331). The fork
-already waited for device information before loading Jellyfin Web. It also
-continues after a five-second timeout and applies late capability updates.
-
-[CONTRIBUTORS.md](CONTRIBUTORS.md) credits upstream contributors.
-See the [MPL 2.0 license](LICENSE) and the
-[bundled webOS TV library license](frontend/webOSTVjs-1.2.11/LICENSE-2.0.txt).
+This fork preserves the history of [jellyfin/jellyfin-webos](https://github.com/jellyfin/jellyfin-webos).
+Merge `d9dca2f` includes upstream `407a130` and [PR #331](https://github.com/jellyfin/jellyfin-webos/pull/331).
+See [contributors](CONTRIBUTORS.md), the [MPL 2.0 license](LICENSE) and
+the [webOS TV library license](frontend/webOSTVjs-1.2.11/LICENSE-2.0.txt).
 
 ## Platform baseline
 
-The package ships JavaScript without transpilation. `npm run check:baseline`
-checks the frontend against Chromium 68 with ES2019 syntax and the TV's
-discovery service against Node.js 8 with ES2017 syntax. The build host uses
-a newer Node.js version. Keep this browser table and
-[the checker](tools/check-baseline.js) in sync when changing the baseline.
+JavaScript ships without transpilation. `npm run check:baseline` checks the
+frontend for Chromium 68 and the discovery service for Node.js 8, using
+ES2019 and ES2017 syntax checks respectively. Keep this browser table in
+sync with [the checker](tools/check-baseline.js).
 
 | Not available | Since |
 | --- | --- |
