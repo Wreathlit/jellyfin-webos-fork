@@ -1,29 +1,13 @@
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
-const { BUNDLE_FILES, loadInjectedRuntime } = require('../helpers/injectedRuntime');
-const { extractArray } = require('../../tools/extract-array');
+const { loadInjectedRuntime } = require('../helpers/injectedRuntime');
 
 const root = path.resolve(__dirname, '..', '..');
 
 // The harness is only worth trusting to the extent it resembles the TV. These
 // assertions guard the places where a drift would not fail anything -- it would
 // just quietly make every other test exercise a different runtime.
-
-// BUNDLE_FILES is a hand-copy of the injection manifest in frontend/js/index.js.
-// Keep them aligned in exact load order so the harness exercises the same
-// injected modules the shipping app bundles.
-{
-    const indexSource = fs.readFileSync(path.join(root, 'frontend', 'js', 'index.js'), 'utf8');
-    const manifest = extractArray(indexSource, 'injectedScriptUrls')
-        .map((url) => 'frontend/' + url);
-
-    assert.deepStrictEqual(
-        BUNDLE_FILES,
-        manifest,
-        'the harness bundle list must match injectedScriptUrls exactly, in order'
-    );
-}
 
 // webOS.js skips the whole ASS interception when window.Worker is absent, and
 // the harness used to have no Worker at all -- so that path never ran.

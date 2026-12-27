@@ -17,28 +17,8 @@ const vm = require('vm');
 
 const root = path.resolve(__dirname, '..', '..');
 
-// Same list, same order, as injectedScriptUrls in frontend/js/index.js.
-// tools/check-injected-assets.js enforces that order for the shipping app.
-const BUNDLE_FILES = [
-    'frontend/js/injected/core/runtime.js',
-    'frontend/js/injected/core/urls.js',
-    'frontend/js/injected/core/features.js',
-    'frontend/js/injected/core/mediaStreams.js',
-    'frontend/js/injected/playback/profilePatches.js',
-    'frontend/js/injected/playback/hdrDecisions.js',
-    'frontend/js/injected/playback/playbackInfoPatches.js',
-    'frontend/js/injected/playback/hdrHlsPlaylist.js',
-    'frontend/js/injected/playback/hdrHls.js',
-    'frontend/js/injected/subtitles/scriptPatches.js',
-    'frontend/js/injected/subtitles/assWarmup.js',
-    'frontend/js/injected/subtitles/runtime.js',
-    'frontend/js/injected/ui/pointerFirstClick.js',
-    'frontend/js/injected/ui/headerPin.js',
-    'frontend/js/injected/ui/qualityMenu.js',
-    'frontend/js/injected/ui/settingsInjection.js',
-    'frontend/js/injected/diagnostics/overlay.js',
-    'frontend/js/webOS.js'
-];
+const { readManifest } = require('../../tools/check-injected-assets');
+const BUNDLE_FILES = readManifest().scripts.map(url => 'frontend/' + url);
 
 function createClock(startMs) {
     let now = typeof startMs === 'number' ? startMs : 1600000000000;

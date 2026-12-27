@@ -130,17 +130,15 @@ errors without interrupting playback. XHR must apply corrections at
   worker imports before changing the match. Unknown scripts should load
   unchanged.
 
-## Proposed refactoring sequence
+## Refactoring sequence
 
-After the [G6 HDR HLS test](playback-diagnostics.md#lg-g6-hdr-hls-test),
-move one small part of phase 5 ahead of phase 4. Adding a module currently
-requires coordinated edits to the shell, the test harness and the asset
-check. Keep each step independently testable and reversible.
+The [G6 HDR HLS test](playback-diagnostics.md#lg-g6-hdr-hls-test) is the
+playback baseline. Keep each step independently testable and reversible.
 
-1. **Shared injection list.** Use `injectedScriptUrls` in the shell as the
-   source for the harness and asset checks. Retain independent checks for
-   completeness, duplicates, dependency order and out-of-order downloads.
-   Comparing two lists derived from the same input cannot catch omissions.
+1. **Shared injection list.** The harness and asset checks read the shell's
+   manifest. The asset check compares it with the files on disk and derives
+   dependencies from module registrations and lookups. A shell test answers
+   downloads in reverse order and checks the assembled bundle.
 2. **Phase 4, playback and subtitles.** Extract subtitle request diagnostics
    first, then the script inspection queue. Keep one transform for a player
    chunk shared by HDR HLS and PGS. Separate PGS and ASS state behind one
@@ -162,9 +160,10 @@ operation counts alone cannot establish a frame rate improvement.
 ## Change and test checklist
 
 - **New module.** Register it in `injectedScriptUrls` or `injectedStyleUrls`
-  in `index.js`. Keep [the asset check](../tools/check-injected-assets.js)
-  and the test harness's `BUNDLE_FILES` in order. The check requires
-  injected files to be tracked by Git.
+  in `index.js`. Put providers before consumers and use literal module
+  names with `Runtime.define` and `Runtime.get`. The
+  [asset check](../tools/check-injected-assets.js) requires injected files
+  to be tracked by Git.
 - **New setting.** Define the default, parsing and display metadata in
   `core/features.js`. Mirror boolean keys in `sanitizeFeatureOverrides()`
   in the shell. The two HDR sliders stay local to the hosted page.
