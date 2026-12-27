@@ -3,6 +3,7 @@ const fs = require('fs');
 const path = require('path');
 const { stripNonCode, findViolations } = require('../../tools/check-baseline');
 const { BUNDLE_FILES } = require('../helpers/injectedRuntime');
+const { SHELL_FILES } = require('../helpers/shellRuntime');
 
 const root = path.resolve(__dirname, '..', '..');
 
@@ -111,8 +112,7 @@ assertClean('var index = list.findIndex(fn);');
     // already drifted -- core/mediaStreams.js joined the bundle and was never
     // added here, so the assertion below silently stopped covering it while
     // still claiming the shipping tree was clean.
-    const shippedFiles = ['frontend/js/index.js', 'frontend/js/ajax.js', 'frontend/js/storage.js']
-        .concat(BUNDLE_FILES);
+    const shippedFiles = SHELL_FILES.concat(BUNDLE_FILES);
 
     for (const relativePath of shippedFiles) {
         const source = fs.readFileSync(path.join(root, relativePath), 'utf8');

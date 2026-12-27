@@ -25,6 +25,7 @@
         '.selectVideoInternetQuality'
     ];
     var PLAYBACK_SETTINGS_ANCHOR_SELECTOR = PLAYBACK_SETTINGS_ANCHOR_SELECTORS.join(',');
+    var SETTINGS_CHANGE_SELECTOR = PLAYBACK_SETTINGS_ANCHOR_SELECTOR + ',.webos-settings-section-root';
 
     var initialized = false;
     var observerRecheckTimer = null;
@@ -503,125 +504,40 @@
         return !!anchor && !hasClassInAncestry(anchor, 'hide');
     }
 
-    function isPlaybackSettingsMutationNode(node) {
-        if (!node || node.nodeType !== 1) {
-            return false;
-        }
-
-        if (elementMatchesSelector(node, PLAYBACK_SETTINGS_ANCHOR_SELECTOR)) {
-            return true;
-        }
-
-        return !!(node.querySelector && node.querySelector(PLAYBACK_SETTINGS_ANCHOR_SELECTOR));
-    }
-
-    function mutationListHasPlaybackSettingsNode(mutations) {
-        if (!mutations) {
-            return false;
-        }
-
-        for (var i = 0; i < mutations.length; i++) {
-            var addedNodes = mutations[i].addedNodes;
-            for (var j = 0; j < addedNodes.length; j++) {
-                if (isPlaybackSettingsMutationNode(addedNodes[j])) {
-                    return true;
-                }
-            }
-        }
-
-        return false;
-    }
-
-    function isSettingsRootNode(node) {
-        return !!(node
-            && node.nodeType === 1
-            && node.classList
-            && node.classList.contains('webos-settings-section-root'));
-    }
-
-    function nodeContainsSettingsRoot(node) {
-        return !!(node
-            && node.nodeType === 1
-            && node.querySelector
-            && node.querySelector('.webos-settings-section-root'));
-    }
-
-    function mutationListTouchesSettingsRoot(mutations) {
-        if (!mutations) {
-            return false;
-        }
-
-        for (var i = 0; i < mutations.length; i++) {
-            var mutation = mutations[i];
-            if (isSettingsRootNode(mutation.target) || nodeContainsSettingsRoot(mutation.target)) {
-                return true;
-            }
-            for (var j = 0; j < mutation.addedNodes.length; j++) {
-                if (isSettingsRootNode(mutation.addedNodes[j]) || nodeContainsSettingsRoot(mutation.addedNodes[j])) {
-                    return true;
-                }
-            }
-            for (var k = 0; k < mutation.removedNodes.length; k++) {
-                if (isSettingsRootNode(mutation.removedNodes[k]) || nodeContainsSettingsRoot(mutation.removedNodes[k])) {
-                    return true;
-                }
-            }
-        }
-
-        return false;
-    }
-
     function isInsideSettingsRoot(node) {
-        var current = node && node.nodeType === 1 ? node : node && node.parentNode;
-        while (current) {
-            if (current.classList && current.classList.contains('webos-settings-section-root')) {
-                return true;
-            }
-            current = current.parentNode;
-        }
-        return false;
+        return hasClassInAncestry(node && node.nodeType === 1 ? node : node && node.parentNode,
+            'webos-settings-section-root');
     }
 
-    function mutationListOnlyTouchesSettingsRoot(mutations) {
-        if (!mutations || !mutations.length) {
-            return false;
+    function changesSettings(nodes, inQualityControl, added) {
+        for (var i = 0; nodes && i < nodes.length; i++) {
+            var node = nodes[i];
+            if (node.nodeType !== 1) continue;
+            // Ignore additions made by ensureControls itself. Removals still
+            // matter when the native page replaces a select or the section.
+            if (added && node.classList.contains('webos-settings-section-root')) continue;
+            if (inQualityControl) {
+                if (added && node.getAttribute('data-webos-added') === 'true') continue;
+                return true;
+            }
+            if (elementMatchesSelector(node, SETTINGS_CHANGE_SELECTOR)) return true;
+            if (node.children.length && node.querySelector(SETTINGS_CHANGE_SELECTOR)) return true;
         }
-
-        for (var i = 0; i < mutations.length; i++) {
-            var mutation = mutations[i];
-            if (!isInsideSettingsRoot(mutation.target)) {
-                return false;
-            }
-            // mutation.target is already guaranteed inside the settings root by the check
-            // above; an in-root element with a parent only ever gains/loses in-root nodes.
-            if (mutation.target && mutation.target.nodeType === 1
-                && mutation.target.parentNode) {
-                continue;
-            }
-            for (var j = 0; j < mutation.addedNodes.length; j++) {
-                if (!isInsideSettingsRoot(mutation.addedNodes[j])) {
-                    return false;
-                }
-            }
-            for (var k = 0; k < mutation.removedNodes.length; k++) {
-                if (!isInsideSettingsRoot(mutation.removedNodes[k])) {
-                    return false;
-                }
-            }
-        }
-
-        return true;
+        return false;
     }
 
     function shouldScheduleFromMutations(mutations) {
-        if (mutationListOnlyTouchesSettingsRoot(mutations)) {
-            return false;
+        // Searching mutation.target would rescan the whole page on a body
+        // update and rediscover the same mounted settings every time.
+        for (var i = 0; mutations && i < mutations.length; i++) {
+            var mutation = mutations[i];
+            var target = mutation.target;
+            if (isInsideSettingsRoot(target)) continue;
+            var inQualityControl = hasClassInAncestry(target, 'selectVideoInNetworkQuality')
+                || hasClassInAncestry(target, 'selectVideoInternetQuality');
+            if (changesSettings(mutation.addedNodes, inQualityControl, true)
+                || changesSettings(mutation.removedNodes, inQualityControl, false)) return true;
         }
-
-        if (mutationListHasPlaybackSettingsNode(mutations) || mutationListTouchesSettingsRoot(mutations)) {
-            return true;
-        }
-
         return false;
     }
 

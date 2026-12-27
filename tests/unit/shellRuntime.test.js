@@ -1,360 +1,7 @@
 const assert = require('assert');
-const fs = require('fs');
-const path = require('path');
-const vm = require('vm');
-
-const root = path.resolve(__dirname, '..', '..');
-const shellPath = path.join(root, 'frontend', 'js', 'index.js');
-
-function addEventTarget(target) {
-    const listeners = {};
-
-    target.addEventListener = function (type, listener) {
-        listeners[type] = listeners[type] || [];
-        if (listeners[type].indexOf(listener) === -1) {
-            listeners[type].push(listener);
-        }
-    };
-    target.removeEventListener = function (type, listener) {
-        if (!listeners[type]) {
-            return;
-        }
-        listeners[type] = listeners[type].filter(function (candidate) {
-            return candidate !== listener;
-        });
-    };
-    target.dispatchTestEvent = function (type, event) {
-        const currentListeners = (listeners[type] || []).slice();
-        for (const listener of currentListeners) {
-            listener(event || {});
-        }
-    };
-
-    return target;
-}
-
-function createContentDocument(href) {
-    const scripts = [];
-    const documentListeners = {};
-
-    function appendChild(node) {
-        if (node && node.type === 'text/javascript') {
-            scripts.push(node.text);
-        }
-        return node;
-    }
-
-    return {
-        location: { href: href },
-        readyState: 'complete',
-        head: { appendChild: appendChild },
-        body: { appendChild: appendChild },
-        documentElement: { appendChild: appendChild },
-        createElement() {
-            return {};
-        },
-        addEventListener(type, listener) {
-            documentListeners[type] = listener;
-        },
-        removeEventListener(type, listener) {
-            if (documentListeners[type] === listener) {
-                delete documentListeners[type];
-            }
-        },
-        injectedScripts: scripts
-    };
-}
-
-function extractBridgeToken(contentDocument) {
-    const prefix = 'window.WebOSBridgeToken = ';
-    const tokenScript = contentDocument.injectedScripts.find(function (script) {
-        return script.indexOf(prefix) === 0;
-    });
-
-    assert(tokenScript, 'handoff should inject a per-document bridge token');
-    return JSON.parse(tokenScript.substring(prefix.length, tokenScript.length - 1));
-}
-
-function createFakeElement(tagName) {
-    return {
-        tagName: tagName,
-        children: [],
-        className: '',
-        innerText: '',
-        style: {},
-        attributes: {},
-        appendChild(child) {
-            this.children.push(child);
-            return child;
-        },
-        removeChild(child) {
-            const index = this.children.indexOf(child);
-            if (index !== -1) {
-                this.children.splice(index, 1);
-            }
-            return child;
-        },
-        setAttribute(name, value) {
-            this.attributes[name] = value;
-        },
-        getAttribute(name) {
-            return Object.prototype.hasOwnProperty.call(this.attributes, name) ? this.attributes[name] : null;
-        },
-        querySelector(selector) {
-            for (const child of this.children) {
-                const matches = selector.charAt(0) === '.'
-                    ? child.className === selector.slice(1)
-                    : child.tagName === selector;
-                if (matches) {
-                    return child;
-                }
-
-                const nested = child.querySelector ? child.querySelector(selector) : null;
-                if (nested) {
-                    return nested;
-                }
-            }
-            return null;
-        }
-    };
-}
-
-function loadShell() {
-    const timers = [];
-    const clearedTimers = [];
-    const intervals = [];
-    const clearedIntervals = [];
-    const xhrRequests = [];
-    const ajaxRequests = [];
-    const serverList = createFakeElement('ul');
-    const contentWindow = addEventTarget({});
-    const contentFrame = addEventTarget({
-        contentWindow: contentWindow,
-        contentDocument: createContentDocument('about:blank'),
-        style: {},
-        src: '',
-        focusCalls: 0,
-        focus() {
-            this.focusCalls++;
-        }
-    });
-    const elements = {
-        '#contentFrame': contentFrame,
-        '.container': { style: {} },
-        '#serverInfoForm': { style: {} },
-        '#busy': { style: {} },
-        '#error': { style: {}, textContent: '' },
-        '#baseurl': { value: '' },
-        '#auto_connect': { checked: false },
-        // navigationInit() probes these; zero-sized means "not visible", which
-        // keeps focus handling out of the way of the assertions below.
-        '#connect': { offsetWidth: 0, offsetHeight: 0, focus() {} },
-        '#abort': { offsetWidth: 0, offsetHeight: 0, focus() {} }
-    };
-    const storedValues = [];
-    const storedState = {};
-    let deviceInfoCallback;
-    let platformBackCalls = 0;
-    const testConsole = {
-        log() {},
-        warn() {},
-        error() {}
-    };
-
-    const window = addEventTarget({
-        console: testConsole
-    });
-    const document = {
-        onkeydown: null,
-        querySelector(selector) {
-            return elements[selector] || null;
-        },
-        getElementById(id) {
-            if (id === 'serverlist') {
-                return serverList;
-            }
-
-            for (const child of serverList.children) {
-                if (child.id === id) {
-                    return child;
-                }
-            }
-            return null;
-        },
-        createElement(tagName) {
-            if (tagName !== 'a') {
-                return createFakeElement(tagName);
-            }
-
-            const anchor = {};
-            Object.defineProperty(anchor, 'href', {
-                get() {
-                    return this.value;
-                },
-                set(value) {
-                    const parsed = new URL(value, 'https://shell.invalid/');
-                    this.value = parsed.href;
-                    this.protocol = parsed.protocol;
-                    this.host = parsed.host;
-                }
-            });
-            return anchor;
-        }
-    };
-    function FakeXMLHttpRequest() {
-        xhrRequests.push(this);
-    }
-    FakeXMLHttpRequest.DONE = 4;
-    FakeXMLHttpRequest.prototype.open = function (method, url) {
-        this.method = method;
-        this.url = url;
-    };
-    FakeXMLHttpRequest.prototype.send = function () {
-        this.sent = true;
-    };
-    // Mirror the browser, and ajaxRequest.test.js's fake: abort() moves
-    // readyState to DONE with status 0 and dispatches readystatechange *before*
-    // the abort event. This one used to set a flag and call onabort, so the
-    // shell's own XHR paths were exercised against ordering ajax.js exists to
-    // survive -- a fidelity fix landing in one fake would not reach the other.
-    FakeXMLHttpRequest.prototype.abort = function () {
-        this.aborted = true;
-        this.readyState = FakeXMLHttpRequest.DONE;
-        this.status = 0;
-        if (this.onreadystatechange) {
-            this.onreadystatechange();
-        }
-        if (this.onabort) {
-            this.onabort({ target: this });
-        }
-    };
-    const context = {
-        window: window,
-        document: document,
-        console: testConsole,
-        storage: {
-            get(name) {
-                return Object.prototype.hasOwnProperty.call(storedState, name) ? storedState[name] : null;
-            },
-            set(name, value) {
-                storedState[name] = value;
-                storedValues.push({ name: name, value: value });
-                return value;
-            },
-            exists(name) {
-                return Object.prototype.hasOwnProperty.call(storedState, name);
-            },
-            remove(name) {
-                delete storedState[name];
-            }
-        },
-        ajax: {
-            request(url, settings) {
-                const request = {
-                    url: url,
-                    settings: settings,
-                    aborted: false,
-                    abort() {
-                        this.aborted = true;
-                    }
-                };
-                ajaxRequests.push(request);
-                return request;
-            }
-        },
-        webOS: {
-            deviceInfo(callback) {
-                deviceInfoCallback = callback;
-            },
-            platformBack() {
-                platformBackCalls++;
-            },
-            service: {
-                request() {
-                    return {
-                        cancel() {}
-                    };
-                }
-            }
-        },
-        setTimeout(callback, delay) {
-            const timer = { callback: callback, delay: delay };
-            timers.push(timer);
-            return timer;
-        },
-        clearTimeout(timer) {
-            clearedTimers.push(timer);
-        },
-        setInterval(callback, delay) {
-            const interval = { callback: callback, delay: delay };
-            intervals.push(interval);
-            return interval;
-        },
-        clearInterval(interval) {
-            clearedIntervals.push(interval);
-        },
-        XMLHttpRequest: FakeXMLHttpRequest,
-        navigator: { userAgent: 'test' },
-        btoa(value) {
-            return Buffer.from(value).toString('base64');
-        }
-    };
-    window.window = window;
-    window.event = null;
-
-    vm.runInNewContext(fs.readFileSync(shellPath, 'utf8'), context, {
-        filename: shellPath
-    });
-
-    return {
-        context: context,
-        window: window,
-        contentWindow: contentWindow,
-        contentFrame: contentFrame,
-        timers: timers,
-        clearedTimers: clearedTimers,
-        intervals: intervals,
-        clearedIntervals: clearedIntervals,
-        xhrRequests: xhrRequests,
-        ajaxRequests: ajaxRequests,
-        storedValues: storedValues,
-        seedStorage(name, value) {
-            storedState[name] = value;
-        },
-        readStorage(name) {
-            return storedState[name];
-        },
-        getServerCard(id) {
-            return document.getElementById(id);
-        },
-        setContentDocument(contentDocument) {
-            contentFrame.contentDocument = contentDocument;
-        },
-        getDeviceInfoCallback() {
-            return deviceInfoCallback;
-        },
-        getPlatformBackCalls() {
-            return platformBackCalls;
-        }
-    };
-}
-
-function sendShellMessage(shell, origin, token, type, data) {
-    shell.window.dispatchTestEvent('message', {
-        source: shell.contentWindow,
-        origin: origin,
-        data: {
-            type: type,
-            data: data,
-            webOSBridgeToken: token
-        }
-    });
-}
-
-function connectTo(shell, address) {
-    shell.context.document.querySelector('#baseurl').value = address;
-    shell.context.handleServerSelect();
-}
+const {
+    loadShell, createContentDocument, extractBridgeToken, sendShellMessage, connectTo
+} = require('../helpers/shellRuntime');
 
 function assertCanStillCancel(shell, pending) {
     const document = shell.context.document;
@@ -363,6 +10,66 @@ function assertCanStillCancel(shell, pending) {
     shell.context.abort();
     assert.ok(pending.aborted, 'Abort must reach the new connection');
     assert.strictEqual(document.querySelector('#busy').style.display, 'none', 'Abort must restore the picker');
+}
+
+// Exercise the HTML callbacks through a complete connection and return.
+{
+    const shell = loadShell();
+    const { document } = shell.context;
+    shell.seedStorage('connected_servers', {
+        first: { baseurl: 'https://first.example', auto_connect: false },
+        second: { baseurl: 'https://second.example' },
+        third: { baseurl: 'https://third.example' },
+        last: { baseurl: 'https://last.example' }
+    });
+    shell.context.Init();
+    assert.strictEqual(shell.storageReads('connected_servers'), 1);
+    assert.ok(shell.getServerCard('server_last'));
+    shell.context.handleCheckbox(document.querySelector('#auto_connect'), { keyCode: 13 });
+    connectTo(shell, 'https://new.example');
+    shell.ajaxRequests[0].settings.success({ Id: 'new', ServerName: 'New' });
+    shell.ajaxRequests[1].settings.success({ start_url: 'https://elsewhere.example/web/' });
+    const saved = shell.readStorage('connected_servers');
+    assert.deepStrictEqual(Object.keys(saved), ['new', 'first', 'second', 'third']);
+    assert.strictEqual(saved.new.auto_connect, true);
+    assert.strictEqual(saved.new.hosturl, 'https://new.example/web/index.html');
+
+    for (const asset of shell.xhrRequests) {
+        asset.status = 200;
+        asset.responseText = '';
+        asset.onload();
+    }
+    assert.ok(shell.subscriptions[0].cancelled);
+    shell.getDeviceInfoCallback()({});
+    assert.strictEqual(shell.contentFrame.src, saved.new.hosturl);
+    const page = createContentDocument(saved.new.hosturl);
+    shell.setContentDocument(page);
+    shell.contentFrame.dispatchTestEvent('load');
+    const token = extractBridgeToken(page);
+    sendShellMessage(shell, 'https://new.example', token, 'WebOS.featureOverrides', {
+        preferHdrHlsEnabled: 1, unknownKey: true
+    });
+    assert.deepStrictEqual(shell.readStorage('feature_overrides'), { preferHdrHlsEnabled: true });
+    sendShellMessage(shell, 'https://new.example', token, 'selectServer');
+    assert.strictEqual(shell.contentFrame.src, '');
+    assert.strictEqual(shell.subscriptions.length, 2, 'returning to the picker must restart discovery');
+    assert.strictEqual(shell.getServerCard('server_last'), null);
+    assert.ok(shell.getServerCard('server_new'));
+    assert.strictEqual(document.querySelector('#busy').style.display, 'none');
+}
+
+{
+    const shell = loadShell();
+    shell.getDeviceInfoCallback()({});
+    shell.context.frameHandoff.start('https://target.example/web/', {}, 'server-id');
+    shell.setContentDocument(createContentDocument('https://redirect.example/web/'));
+    shell.contentFrame.dispatchTestEvent('load');
+    const validation = shell.xhrRequests[0];
+    shell.timers.find(timer => timer.delay === 45000).callback();
+    assert.ok(validation.aborted, 'the injection timeout must release redirect validation');
+    assert.strictEqual(shell.contentFrame.src, '');
+    assert.strictEqual(shell.subscriptions.length, 2);
+    assert.match(shell.context.document.querySelector('#error').textContent, /Failed to load Jellyfin Web/);
 }
 
 // Local asset requests can complete after the user cancels and connects elsewhere.
@@ -413,9 +120,7 @@ for (const event of ['public info', 'manifest', 'abort']) {
 // An XHR whose open() threw has no onabort handler. Its deferred failure
 // must still reach the picker unless another attempt has superseded it.
 for (const retry of [false, true]) {
-    const shell = loadShell();
-    const ajaxPath = path.join(root, 'frontend', 'js', 'ajax.js');
-    vm.runInNewContext(fs.readFileSync(ajaxPath, 'utf8'), shell.context, { filename: ajaxPath });
+    const shell = loadShell({ realAjax: true });
     const xhr = shell.context.XMLHttpRequest.prototype;
     const open = xhr.open;
     xhr.open = function () { throw new Error('open failed'); };
@@ -478,7 +183,7 @@ for (const retry of [false, true]) {
     const trustedUrl = 'https://trusted.example/web/index.html';
 
     shell.getDeviceInfoCallback()({});
-    shell.context.handoff(trustedUrl, { js: '', css: '' }, 'server-id');
+    shell.context.frameHandoff.start(trustedUrl, { js: '', css: '' }, 'server-id');
 
     const contentDocument = createContentDocument(trustedUrl);
     shell.setContentDocument(contentDocument);
@@ -507,7 +212,7 @@ for (const retry of [false, true]) {
 {
     const shell = loadShell();
 
-    shell.context.handoff('https://trusted.example/web/index.html', { js: '', css: '' }, 'server-id');
+    shell.context.frameHandoff.start('https://trusted.example/web/index.html', { js: '', css: '' }, 'server-id');
 
     assert(!shell.timers.some(function (timer) {
         return timer.delay === 45000;
@@ -528,7 +233,7 @@ for (const retry of [false, true]) {
     const trustedOrigin = 'https://trusted.example';
 
     shell.getDeviceInfoCallback()({ hdr10: true });
-    shell.context.handoff(trustedUrl, { js: '', css: '' }, 'server-id');
+    const staleCleanup = shell.context.frameHandoff.start(trustedUrl, { js: '', css: '' }, 'server-id');
 
     // The listener initially belongs to about:blank. Its unload must not grant
     // or retain bridge access for the document that is about to load.
@@ -560,8 +265,7 @@ for (const retry of [false, true]) {
     sendShellMessage(shell, trustedOrigin, secondToken, 'AppHost.exit');
     assert.strictEqual(shell.getPlatformBackCalls(), 2, 'the reloaded document should use its new token');
 
-    const staleCleanup = shell.context.activeHandoffCleanup;
-    shell.context.handoff(trustedUrl, { js: '', css: '' }, 'server-id');
+    const cleanup = shell.context.frameHandoff.start(trustedUrl, { js: '', css: '' }, 'server-id');
     shell.contentWindow.dispatchTestEvent('unload');
     const thirdDocument = createContentDocument(trustedUrl);
     shell.setContentDocument(thirdDocument);
@@ -574,7 +278,7 @@ for (const retry of [false, true]) {
     sendShellMessage(shell, trustedOrigin, thirdToken, 'AppHost.exit');
     assert.strictEqual(shell.getPlatformBackCalls(), 3, 'stale cleanup must not revoke a newer handoff');
 
-    shell.context.activeHandoffCleanup();
+    cleanup();
     sendShellMessage(shell, trustedOrigin, thirdToken, 'WebOS.featureOverrides', {
         assTimeSyncFixEnabled: false
     });
@@ -589,7 +293,7 @@ for (const retry of [false, true]) {
     const redirectOrigin = 'https://redirect.example';
 
     shell.getDeviceInfoCallback()({});
-    shell.context.handoff(targetUrl, { js: '', css: '' }, 'server-id');
+    shell.context.frameHandoff.start(targetUrl, { js: '', css: '' }, 'server-id');
     shell.contentWindow.dispatchTestEvent('unload');
 
     const redirectDocument = createContentDocument(redirectUrl);
@@ -642,7 +346,7 @@ function countDeviceInfoInjections(contentDocument) {
     const shell = loadShell();
 
     shell.getDeviceInfoCallback()({});
-    shell.context.handoff('https://target.example/web/index.html', { js: '', css: '' }, 'server-id');
+    shell.context.frameHandoff.start('https://target.example/web/index.html', { js: '', css: '' }, 'server-id');
     shell.contentWindow.dispatchTestEvent('unload');
 
     const foreignDocument = createContentDocument('https://redirect.example/web/index.html');
@@ -668,7 +372,7 @@ function countDeviceInfoInjections(contentDocument) {
     const trustedUrl = 'https://trusted.example/web/index.html';
 
     shell.getDeviceInfoCallback()({});
-    shell.context.handoff(trustedUrl, { js: '', css: '' }, 'server-id');
+    shell.context.frameHandoff.start(trustedUrl, { js: '', css: '' }, 'server-id');
 
     const acceptedDocument = createContentDocument(trustedUrl);
     shell.setContentDocument(acceptedDocument);
@@ -691,13 +395,13 @@ function countDeviceInfoInjections(contentDocument) {
     const trustedUrl = 'https://trusted.example/web/index.html';
 
     shell.getDeviceInfoCallback()({});
-    shell.context.handoff(trustedUrl, { js: '', css: '' }, 'server-id');
+    const cleanup = shell.context.frameHandoff.start(trustedUrl, { js: '', css: '' }, 'server-id');
 
     const acceptedDocument = createContentDocument(trustedUrl);
     shell.setContentDocument(acceptedDocument);
     shell.contentFrame.dispatchTestEvent('load');
 
-    shell.context.activeHandoffCleanup();
+    cleanup();
     shell.getDeviceInfoCallback()({ hdr10: true });
 
     assert.strictEqual(countDeviceInfoInjections(acceptedDocument), 1, 'cleanup must revoke late device-info injection');
@@ -709,20 +413,24 @@ function countDeviceInfoInjections(contentDocument) {
     // re-verified and repainted instead of keeping a dead address forever.
     const shell = loadShell();
 
-    shell.context.verifyThenAdd({ Id: 'srv-1', Name: 'Living Room', Address: 'http://192.168.0.10:8096' });
+    shell.announce({ Id: 'srv-1', Name: 'Living Room', Address: 'http://192.168.0.10:8096' });
     assert.strictEqual(shell.ajaxRequests.length, 1, 'a newly discovered server is verified once');
     shell.ajaxRequests[0].settings.success({ ProductName: 'Jellyfin Server' });
+    const connect = shell.getServerCard('server_srv-1').querySelector('button');
 
-    shell.context.verifyThenAdd({ Id: 'srv-1', Name: 'Living Room', Address: 'http://192.168.0.10:8096' });
+    shell.announce({ Id: 'srv-1', Name: 'Living Room', Address: 'http://192.168.0.10:8096' });
     assert.strictEqual(shell.ajaxRequests.length, 1, 'an unchanged address must not be re-verified every cycle');
 
-    shell.context.verifyThenAdd({ Id: 'srv-1', Name: 'Living Room', Address: 'http://192.168.0.42:8096' });
+    shell.announce({ Id: 'srv-1', Name: 'Living Room', Address: 'http://192.168.0.42:8096' });
     assert.strictEqual(shell.ajaxRequests.length, 2, 'a re-addressed server must be re-verified');
     shell.ajaxRequests[1].settings.success({ ProductName: 'Jellyfin Server' });
 
     const card = shell.getServerCard('server_srv-1');
+    assert.strictEqual(card.querySelector('button'), connect, 'refresh must preserve the picker focus target');
     assert.strictEqual(card.querySelector('.server_card_url').innerText, 'http://192.168.0.42:8096');
     assert.strictEqual(card.querySelector('button').value, 'http://192.168.0.42:8096', 'the card must connect to the current address');
+    connect.onclick();
+    assert.strictEqual(shell.ajaxRequests.at(-1).url, 'http://192.168.0.42:8096/System/Info/Public');
 }
 
 {
@@ -730,11 +438,11 @@ function countDeviceInfoInjections(contentDocument) {
     // broadcast can retry.
     const shell = loadShell();
 
-    shell.context.verifyThenAdd({ Id: 'srv-2', Name: 'Den', Address: 'http://192.168.0.11:8096' });
+    shell.announce({ Id: 'srv-2', Name: 'Den', Address: 'http://192.168.0.11:8096' });
     assert.strictEqual(shell.ajaxRequests.length, 1);
     shell.ajaxRequests[0].settings.error({ error: 'timeout' });
 
-    shell.context.verifyThenAdd({ Id: 'srv-2', Name: 'Den', Address: 'http://192.168.0.11:8096' });
+    shell.announce({ Id: 'srv-2', Name: 'Den', Address: 'http://192.168.0.11:8096' });
     assert.strictEqual(shell.ajaxRequests.length, 2, 'a failed verification must not permanently block the server');
 }
 
@@ -742,11 +450,10 @@ function countDeviceInfoInjections(contentDocument) {
     // A record saved without a name must not render the literal "undefined".
     const shell = loadShell();
 
-    shell.context.renderSingleServer('srv-3', {
-        baseurl: 'http://192.168.0.12:8096',
-        auto_connect: false,
-        id: false
+    shell.seedStorage('connected_servers', {
+        'srv-3': { baseurl: 'http://192.168.0.12:8096', auto_connect: false, id: false }
     });
+    shell.context.serverList.refresh();
 
     const card = shell.getServerCard('server_srv-3');
     assert.strictEqual(card.querySelector('.server_card_title').innerText, 'http://192.168.0.12:8096');
@@ -769,13 +476,11 @@ function countDeviceInfoInjections(contentDocument) {
         }
     });
 
-    const accepted = shell.context.handleSuccessServerInfo(
-        { Id: 'new-id', ServerName: 'Somebody Else' },
-        'https://server.example',
-        true
-    );
-
-    assert.strictEqual(accepted, false, 'an ID change must stop the handoff and warn');
+    shell.context.Init();
+    assert.strictEqual(shell.ajaxRequests[0].url, 'https://server.example/System/Info/Public');
+    shell.ajaxRequests[0].settings.success({ Id: 'new-id', ServerName: 'Somebody Else' });
+    assert.strictEqual(shell.ajaxRequests.length, 1, 'an ID change must stop the handoff');
+    assert.match(shell.context.document.querySelector('#error').textContent, /server ID has changed/);
 
     const saved = shell.readStorage('connected_servers');
     assert.ok(!saved['old-id'], 'the stale identity must be dropped');
@@ -810,7 +515,7 @@ function countDeviceInfoInjections(contentDocument) {
         }
     });
 
-    shell.context.refreshServerList();
+    shell.context.serverList.refresh();
     assert.ok(shell.getServerCard('server_keep-id'), 'a stored server must be rendered');
     assert.ok(shell.getServerCard('server_drop-id'), 'both stored servers must be rendered');
 
@@ -824,7 +529,7 @@ function countDeviceInfoInjections(contentDocument) {
             id: 'keep-id'
         }
     });
-    shell.context.refreshServerList();
+    shell.context.serverList.refresh();
 
     assert.ok(shell.getServerCard('server_keep-id'), 'a still-stored server must keep its card');
     assert.strictEqual(
@@ -844,91 +549,78 @@ function countDeviceInfoInjections(contentDocument) {
             baseurl: 'https://real.example',
             hosturl: 'https://real.example/web/index.html',
             Name: 'Real',
-            Address: 'real.example',
+            Address: 'https://real.example',
             id: 'shared-id'
         }
     });
 
-    const sameAddress = shell.context.getDiscoveredServerCardKey({
-        Id: 'shared-id',
-        Address: 'https://real.example/'
-    });
-    assert.strictEqual(
-        sameAddress,
-        'shared-id',
-        'a trailing slash must not split one server across two cards'
-    );
+    shell.announce({ Id: 'shared-id', Address: 'https://real.example/' });
+    shell.ajaxRequests.at(-1).settings.success({ ProductName: 'Jellyfin Server' });
+    assert.strictEqual(shell.getServerCard('server_discovered_shared-id'), null,
+        'a trailing slash must not split one server across two cards');
 
-    const otherAddress = shell.context.getDiscoveredServerCardKey({
-        Id: 'shared-id',
-        Address: 'http://192.168.1.66:8096'
-    });
-    assert.strictEqual(
-        otherAddress,
-        'discovered_shared-id',
-        'a different address under a saved Id must render as its own card'
-    );
+    shell.announce({ Id: 'shared-id', Address: 'http://192.168.1.66:8096' });
+    shell.ajaxRequests.at(-1).settings.success({ ProductName: 'Jellyfin Server' });
+    const saved = shell.getServerCard('server_shared-id').querySelector('button');
+    const discovered = shell.getServerCard('server_discovered_shared-id').querySelector('button');
+    assert.strictEqual(saved.value, 'https://real.example');
+    assert.strictEqual(discovered.value, 'http://192.168.1.66:8096');
+    saved.onclick();
+    assert.strictEqual(shell.ajaxRequests.at(-1).url, 'https://real.example/System/Info/Public');
 }
 
-// The default-port strip was two regexes anchored at end of string, so it only
-// fired when nothing followed the port: a server with a path kept its ':80' and
-// compared unequal to the same server saved without one, which renders a second
-// card for it -- the duplicate this helper exists to prevent.
-{
+// Default ports still name the same endpoint when a path follows the host.
+for (const [baseurl, address, same] of [
+    ['http://nas.local/jellyfin', 'http://nas.local:80/jellyfin', true],
+    ['http://nas.local', 'http://nas.local:80', true],
+    ['https://nas.local/jf', 'https://nas.local:443/jf', true],
+    ['https://nas.local/', 'https://nas.local:443', true],
+    ['http://nas.local/jellyfin', 'http://nas.local:8096/jellyfin', false],
+    ['http://nas.local', 'http://nas.local:8096', false]
+]) {
     const shell = loadShell();
-    const compare = shell.context.normalizeServerAddressForCompare;
-    assert.strictEqual(typeof compare, 'function', 'the compare helper must be reachable');
-
-    const samePairs = [
-        ['http://nas.local/jellyfin', 'http://nas.local:80/jellyfin'],
-        ['http://nas.local', 'http://nas.local:80'],
-        ['https://nas.local/jf', 'https://nas.local:443/jf'],
-        ['https://nas.local/', 'https://nas.local:443']
-    ];
-    for (const [a, b] of samePairs) {
-        assert.strictEqual(
-            compare(a),
-            compare(b),
-            a + ' and ' + b + ' are the same server'
-        );
-    }
-
-    // A non-default port is part of the identity and must survive.
-    assert.notStrictEqual(
-        compare('http://nas.local:8096/jellyfin'),
-        compare('http://nas.local/jellyfin'),
-        'an explicit non-default port distinguishes two servers'
-    );
-    assert.strictEqual(
-        compare('http://nas.local:8096'),
-        'http://nas.local:8096',
-        'a non-default port is kept verbatim'
-    );
+    shell.seedStorage('connected_servers', { nas: { baseurl } });
+    shell.announce({ Id: 'nas', Address: address });
+    shell.ajaxRequests[0].settings.success({ ProductName: 'Jellyfin Server' });
+    const card = shell.getServerCard(same ? 'server_nas' : 'server_discovered_nas');
+    assert.strictEqual(card.querySelector('button').value, address);
+    if (same) assert.strictEqual(shell.getServerCard('server_discovered_nas'), null);
 }
 
-// The injected assets used to be fetched one at a time, each from the previous
-// one's callback, on the launch path. Ordering is a concatenation requirement,
-// not a fetch one: all nine requests go out at once and are assembled in
-// injectedScriptUrls order.
+{
+    // Each completed verification refreshes the picker. Re-reading storage
+    // for each card used to make eight completions cost 44 reads.
+    const shell = loadShell();
+    for (let i = 0; i < 8; i++) {
+        shell.announce({ Id: 'id-' + i, Address: 'https://server' + i + '.example' });
+        shell.ajaxRequests.at(-1).settings.success({ ProductName: 'Jellyfin Server' });
+    }
+    assert.strictEqual(shell.storageReads('connected_servers'), 8);
+
+    // The snapshot is scoped to one refresh. A later change can split a
+    // discovered card from its newly saved counterpart.
+    shell.seedStorage('connected_servers', { 'id-1': { baseurl: 'https://saved.example' } });
+    shell.context.serverList.refresh();
+    assert.strictEqual(shell.storageReads('connected_servers'), 9);
+    assert.strictEqual(shell.getServerCard('server_id-1').querySelector('button').value, 'https://saved.example');
+    assert.strictEqual(shell.getServerCard('server_discovered_id-1').querySelector('button').value, 'https://server1.example');
+}
+
+// Load the whole bundle concurrently, then assemble in manifest order.
 {
     const shell = loadShell();
     const bundles = [];
-    shell.context.getTextToInject(function (bundle) {
+    shell.context.frameHandoff.loadBundle(function (bundle) {
         bundles.push(bundle);
     }, function (error) {
         assert.fail('the bundle must load: ' + error);
     });
 
-    const assetRequests = shell.xhrRequests.filter(function (request) {
-        return String(request.url).indexOf('js/injected/') !== -1
-            || String(request.url).indexOf('js/webOS.js') !== -1
-            || String(request.url).indexOf('css/webOS.css') !== -1;
-    });
-    assert.ok(
-        assetRequests.length > 1,
-        'every injected asset must be requested before any of them has answered, got '
-            + assetRequests.length
-    );
+    const assetRequests = shell.xhrRequests;
+    const { injectedScriptUrls, injectedStyleUrls } = shell.context;
+    assert.deepStrictEqual(assetRequests.map(request => request.url).sort(),
+        [...injectedScriptUrls, ...injectedStyleUrls].sort(),
+        'every injected asset must be requested before any of them has answered');
     assert.strictEqual(bundles.length, 0, 'the bundle cannot be ready before the parts answer');
 
     // Answer out of order; the concatenation must still follow the manifest.
@@ -939,12 +631,14 @@ function countDeviceInfoInjections(contentDocument) {
     }
 
     assert.strictEqual(bundles.length, 1, 'the bundle is delivered once the last part lands');
-    const js = bundles[0].js || '';
-    let previous = -1;
-    for (const url of shell.context.injectedScriptUrls) {
-        const at = js.indexOf('/*' + url + '*/');
-        assert.ok(at !== -1, url + ' must be in the bundle');
-        assert.ok(at > previous, url + ' must appear in manifest order');
-        previous = at;
+    for (const [type, urls] of [['js', injectedScriptUrls], ['css', injectedStyleUrls]]) {
+        const content = bundles[0][type] || '';
+        let previous = -1;
+        for (const url of urls) {
+            const at = content.indexOf('/*' + url + '*/');
+            assert.ok(at !== -1, url + ' must be in the bundle');
+            assert.ok(at > previous, url + ' must appear in manifest order');
+            previous = at;
+        }
     }
 }

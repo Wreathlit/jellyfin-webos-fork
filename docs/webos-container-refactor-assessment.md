@@ -15,12 +15,14 @@ scripts can affect the patches. Retest those boundaries after Web upgrades.
    every 15 seconds and expires results older than 75 seconds. Discovery
    updates can be deltas. A new subscription or expiry sends a snapshot so
    the picker can remove stale cards.
-2. [The shell](../frontend/js/index.js) verifies the server, loads the
-   injected assets and waits for `webOS.deviceInfo()` before navigating
-   the iframe. A five-second fallback lets startup proceed. The separate
-   45-second injection timeout starts at navigation. A late device reply
-   can update only the document accepted by the active handoff.
-3. The shell checks the document origin before injecting scripts. Redirects
+2. [The shell](../frontend/js/index.js) wires the [server picker](../frontend/js/shell/serverList.js)
+   to the [connection handler](../frontend/js/shell/connection.js). Each
+   attempt verifies server identity, loads the Web manifest and requests
+   the injection bundle. Cancellation retires callbacks for that attempt.
+3. The [iframe bridge](../frontend/js/shell/handoff.js) waits up to five
+   seconds for `webOS.deviceInfo()` before navigating. Navigation starts the
+   45-second injection timeout. A late reply can update only the accepted
+   document. The bridge checks its origin before injecting scripts. Redirects
    to another origin require validation against the expected server ID.
    Bridge messages must match the authorized frame, origin and document
    token. Navigation or cleanup revokes the old authorization.
@@ -149,11 +151,16 @@ playback baseline. Keep each step independently testable and reversible.
    applies any burn-in correction before the player reads the response.
    The script queue transforms a shared HDR HLS and PGS player chunk once.
    A single Worker wrapper dispatches to separate PGS and ASS handlers.
-3. **Phase 5, shell and DOM.** Reuse the saved server list within each refresh,
-   scan each quality menu once per mutation batch and ignore unrelated
-   settings mutations. Measure operation counts before splitting the server
-   picker, connection handling and iframe bridge into separate files.
-   Preserve the existing connection cancellation and origin checks.
+3. **Phase 5, shell and DOM.** The picker reads saved servers once per
+   refresh. Each observer batch scans a quality dialog once and keeps the
+   80 ms follow-up for late labels. The settings observer checks changed
+   subtrees and native quality controls, skipping its own additions.
+
+| Local regression scenario | Before | After |
+| --- | ---: | ---: |
+| [Eight discovery replies](../tests/unit/shellRuntime.test.js), saved-list reads | 44 | 8 |
+| [Two menus and seven labels](../tests/unit/qualityMenuMutations.test.js), immediate menu scans | 9 | 2 |
+| [Ten unrelated body updates](../tests/unit/settingsMutations.test.js), settings refreshes | 10 | 0 |
 
 For phase 4, repeat the two-PGS-to-ASS test, rapid HDR restarts, fallback
 to the master and the HDR-to-SDR switch. For phase 5, check Auto and fixed
@@ -168,6 +175,9 @@ operation counts alone cannot establish a frame rate improvement.
   names with `Runtime.define` and `Runtime.get`. The
   [asset check](../tools/check-injected-assets.js) requires injected files
   to be tracked by Git.
+- **Shell scripts.** Load them in [index.html](../frontend/index.html)
+  before `js/index.js`. The [shell harness](../tests/helpers/shellRuntime.js)
+  follows the order of local `js/` scripts in that page.
 - **New setting.** Define the default, parsing and display metadata in
   `core/features.js`. Mirror boolean keys in `sanitizeFeatureOverrides()`
   in the shell. The two HDR sliders stay local to the hosted page.

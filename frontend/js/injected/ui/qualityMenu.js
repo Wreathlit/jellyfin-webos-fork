@@ -230,20 +230,15 @@
         return match[2].charAt(0).toLowerCase() === 'm' ? Math.round(value * 1000000) : Math.round(value * 1000);
     }
 
-    function getMenuItemVisibleText(item) {
-        return [
+    function getMenuItemTextBitrate(item) {
+        return getBitrateFromText([
             item.textContent || '',
             item.getAttribute('aria-label') || '',
             item.getAttribute('title') || ''
-        ].join(' ');
+        ].join(' '));
     }
 
-    function getMenuItemBitrate(item) {
-        var textBitrate = getBitrateFromText(getMenuItemVisibleText(item));
-        if (textBitrate > 0) {
-            return textBitrate;
-        }
-
+    function getAddedMenuItemBitrate(item) {
         if (item.getAttribute('data-webos-added') !== 'true') {
             return 0;
         }
@@ -270,49 +265,39 @@
     // legacy 60 Mbps cap: such a menu is still a quality menu whose selection
     // must be honored, it just has nothing to extend.
     function getBitrateActionSheetInfo(menuItems) {
-        var bitrateItemCount = 0;
+        var rows = [];
+        var bitrateIds = {};
         var hasHighBitrateCap = false;
         var hasBitrateText = false;
 
         for (var i = 0; i < menuItems.length; i++) {
-            var bitrate = getMenuItemBitrate(menuItems[i]);
-            if (bitrate <= 0) {
-                continue;
-            }
+            var item = menuItems[i];
+            var visible = getMenuItemTextBitrate(item);
+            var bitrate = visible || getAddedMenuItemBitrate(item);
+            if (!bitrate) continue;
 
-            bitrateItemCount++;
-            if (bitrate >= QUALITY_MENU_LEGACY_CAP_BITRATE) {
-                hasHighBitrateCap = true;
-            }
-
-            if (getBitrateFromText(getMenuItemVisibleText(menuItems[i])) > 0) {
-                hasBitrateText = true;
-            }
+            rows.push({ item: item, bitrate: bitrate });
+            bitrateIds[bitrate] = true;
+            if (visible) hasBitrateText = true;
+            if (bitrate >= QUALITY_MENU_LEGACY_CAP_BITRATE) hasHighBitrateCap = true;
         }
 
         return {
-            isBitrateSheet: bitrateItemCount >= 2 && hasBitrateText,
-            hasHighBitrateCap: hasHighBitrateCap
+            isBitrateSheet: rows.length >= 2 && hasBitrateText,
+            hasHighBitrateCap: hasHighBitrateCap,
+            rows: rows,
+            bitrateIds: bitrateIds
         };
     }
 
-    function findBitrateInsertBefore(parent, bitrate) {
-        if (!parent) {
-            return null;
-        }
-
-        for (var i = 0; i < parent.children.length; i++) {
-            var child = parent.children[i];
-            if (!child.classList || !child.classList.contains('actionSheetMenuItem')) {
-                continue;
-            }
-
-            var childBitrate = getMenuItemBitrate(child);
-            if (childBitrate > 0 && childBitrate < bitrate) {
-                return child;
+    // Extras are inserted in descending order. An earlier clone cannot be
+    // the first smaller row, so reuse this scan without rereading the DOM.
+    function findBitrateInsertBefore(rows, parent, bitrate) {
+        for (var i = 0; i < rows.length; i++) {
+            if (rows[i].bitrate < bitrate && rows[i].item.parentNode === parent) {
+                return rows[i].item;
             }
         }
-
         return null;
     }
 
@@ -349,7 +334,8 @@
                 }
                 var selectedItem = item && item !== dialog ? item : null;
                 if (selectedItem && onQualitySelectedCallback) {
-                    onQualitySelectedCallback(getMenuItemBitrate(selectedItem), 'action-sheet');
+                    var value = getMenuItemTextBitrate(selectedItem) || getAddedMenuItemBitrate(selectedItem);
+                    onQualitySelectedCallback(value, 'action-sheet');
                 }
             }, true);
             dialog.setAttribute('data-webos-quality-click-hooked', 'true');
@@ -363,37 +349,21 @@
             return false;
         }
 
-        var bitrateIds = {};
-        var templateButton = null;
-        var listParent = null;
-
-        for (var i = 0; i < menuItems.length; i++) {
-            var item = menuItems[i];
-            var bitrate = getMenuItemBitrate(item);
-            if (bitrate > 0) {
-                bitrateIds[bitrate] = true;
-                if (!templateButton) {
-                    templateButton = item;
-                    listParent = item.parentNode;
-                }
-            }
-        }
-
-        if (!templateButton || !listParent) {
-            return false;
-        }
+        var templateButton = sheetInfo.rows[0].item;
+        var listParent = templateButton.parentNode;
+        if (!listParent) return false;
 
         var added = 0;
 
         for (var j = 0; j < QUALITY_MENU_EXTRA_BITRATES.length; j++) {
             var extraBitrate = QUALITY_MENU_EXTRA_BITRATES[j];
-            if (bitrateIds[extraBitrate]) {
+            if (sheetInfo.bitrateIds[extraBitrate]) {
                 continue;
             }
 
             var extraButton = createBitrateOptionButton(templateButton, extraBitrate);
-            listParent.insertBefore(extraButton, findBitrateInsertBefore(listParent, extraBitrate));
-            bitrateIds[extraBitrate] = true;
+            listParent.insertBefore(extraButton, findBitrateInsertBefore(sheetInfo.rows, listParent, extraBitrate));
+            sheetInfo.bitrateIds[extraBitrate] = true;
             added++;
         }
 
@@ -427,34 +397,33 @@
 
     var qualityMenuObserver = createManagedObserver({
         handler: function (mutations) {
+            // A menu can arrive as a whole subtree and as individual rows in
+            // the same delivery. Only deduplicate within this batch. Later
+            // deliveries may finish a low-bitrate or partially built menu.
+            var dialogs = new Set();
             for (var i = 0; i < mutations.length; i++) {
-                var mutation = mutations[i];
-                if (!mutation.addedNodes || !mutation.addedNodes.length) {
-                    continue;
-                }
-
-                for (var j = 0; j < mutation.addedNodes.length; j++) {
-                    var node = mutation.addedNodes[j];
-                    if (!node || node.nodeType !== 1) {
+                var added = mutations[i].addedNodes;
+                if (!added) continue;
+                for (var j = 0; j < added.length; j++) {
+                    var node = added[j];
+                    if (!node || node.nodeType !== 1 || node.getAttribute('data-webos-added') === 'true') {
                         continue;
                     }
 
                     var dialog = closestActionSheet(node);
-                    if (dialog) {
-                        patchQualityActionSheet(dialog);
-                        scheduleQualityActionSheetPatch(80);
-                    }
+                    if (dialog) dialogs.add(dialog);
 
-                    if (node.querySelectorAll) {
-                        var dialogs = node.querySelectorAll('.actionSheet');
-                        for (var k = 0; k < dialogs.length; k++) {
-                            patchQualityActionSheet(dialogs[k]);
-                        }
-                        if (dialogs.length) {
-                            scheduleQualityActionSheetPatch(80);
-                        }
+                    if (!node.children.length) continue;
+                    var nested = node.querySelectorAll('.actionSheet');
+                    for (var k = 0; k < nested.length; k++) {
+                        dialogs.add(nested[k]);
                     }
                 }
+            }
+
+            if (dialogs.size) {
+                dialogs.forEach(patchQualityActionSheet);
+                scheduleQualityActionSheetPatch(80);
             }
         },
         onEnabled: function () {
