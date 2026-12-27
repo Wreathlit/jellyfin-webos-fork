@@ -55,6 +55,55 @@ class Renderer {
     }
 }
 
+// A continuous title switch can skip idle. The old renderer may already
+// have been replaced when the new media session is announced.
+for (const earlyRenderer of [false, true]) {
+    const runtime = player();
+    const { nativeShell, context, clock, document, window } = runtime;
+    nativeShell.updateMediaSession({ itemId: 'movie', mediaSourceId: 'a' });
+    const info = new window.XMLHttpRequest();
+    info.open('GET', 'https://server.example/Items/movie/PlaybackInfo?MediaSourceId=a');
+    info.send();
+    info.respond(200, JSON.stringify({ MediaSources: [{ Id: 'a', MediaStreams: [
+        { Type: 'Video', Codec: 'hevc' }, { Type: 'Subtitle', Codec: 'pgs', DeliveryMethod: 'External' }
+    ] }] }));
+    const first = context.renderPgs({ PgsRenderer: Renderer }, {});
+    first.applyPgsIndexState([1, 2, 3], false);
+    first.dispose();
+    clock.tick(600);
+    const overlay = document.querySelector('.webos-playback-diagnostics-overlay');
+    assert.match(overlay.textContent, /indexed=3/);
+    assert.match(overlay.textContent, /pgs=External/);
+    if (earlyRenderer) {
+        const next = context.renderPgs({ PgsRenderer: Renderer }, {});
+        next.applyPgsIndexState([5, 7], false);
+    }
+    nativeShell.updateMediaSession({ itemId: 'movie2', mediaSourceId: 'b' });
+    clock.tick(600);
+    assert.doesNotMatch(overlay.textContent, /indexed=3|pgs=External|vid=hevc|why=direct/);
+    if (earlyRenderer) assert.match(overlay.textContent, /indexed=2/);
+}
+
+{
+    const runtime = player();
+    const { nativeShell, context, clock, document } = runtime;
+    nativeShell.updateMediaSession({ itemId: 'movie', mediaSourceId: 'a' });
+    class TrackRenderer extends Renderer {
+        constructor(options) {
+            super(options);
+            this.subUrl = 'https://server.example/Videos/movie/a/Subtitles/3/Stream.sup?ApiKey=omit-this-marker';
+        }
+    }
+    const late = context.renderPgs({ PgsRenderer: TrackRenderer }, {});
+    late.applyPgsIndexState([1, 3], false);
+    nativeShell.updateMediaSession({ itemId: 'movie', mediaSourceId: 'b' });
+    late.dispose();
+    clock.tick(600);
+    const overlay = document.querySelector('.webos-playback-diagnostics-overlay');
+    assert.doesNotMatch(overlay.textContent, /indexed=2|omit-this-marker/,
+        'a late disposal cannot carry the last version’s index across a version switch');
+}
+
 // A single player chunk can provide the renderer and the native HLS path.
 // Exercise the inserted code so one patch cannot overwrite the other.
 {

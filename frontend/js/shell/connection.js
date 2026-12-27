@@ -8,6 +8,7 @@
 window.WebOSShell = window.WebOSShell || {};
 window.WebOSShell.createConnection = function (options) {
     var pendingRequest = false;
+    var pickerNeedsRefresh = false;
     // Aborting the current XHR cannot cancel deferred errors or local asset loads.
     // Retire all callbacks from the previous attempt together.
     var connectGeneration = 0;
@@ -55,8 +56,10 @@ window.WebOSShell.createConnection = function (options) {
     function getServerInfo(baseurl, autoConnect) {
         requestConnectionStep(baseurl + "/System/Info/Public", function (data) {
             pendingRequest = false;
+            // Even the ID-change warning replaces a saved entry.
+            pickerNeedsRefresh = true;
             if (!options.servers.rememberServer(data, baseurl, autoConnect)) {
-                options.hideConnecting();
+                restorePicker();
                 options.displayError("The server ID has changed since the last connection, please check if you are reaching your own server. To connect anyway, click connect again.");
                 return;
             }
@@ -85,18 +88,27 @@ window.WebOSShell.createConnection = function (options) {
         var expectedServerId = options.servers.rememberManifest(data, baseurl, hosturl);
         options.frame.loadBundle(forCurrentConnection(function (bundle) {
             options.frame.start(hosturl, bundle, expectedServerId);
+            // The frame now owns refreshing the picker when it returns.
+            pickerNeedsRefresh = false;
         }), forCurrentConnection(function (error) {
             console.error(error);
             options.displayError(error);
-            options.hideConnecting();
-            pendingRequest = false;
+            restorePicker();
         }));
+    }
+
+    function restorePicker() {
+        pendingRequest = false;
+        if (pickerNeedsRefresh) {
+            pickerNeedsRefresh = false;
+            options.servers.refresh();
+        }
+        options.hideConnecting();
     }
 
     function handleAbort() {
         options.debugLog("Aborted.");
-        options.hideConnecting();
-        pendingRequest = false;
+        restorePicker();
     }
 
     function handleFailure(data) {
@@ -114,8 +126,7 @@ window.WebOSShell.createConnection = function (options) {
             options.displayError("Unknown error occured, are you connecting to a Jellyfin Server?");
         }
 
-        options.hideConnecting();
-        pendingRequest = false;
+        restorePicker();
     }
 
     function abort() {

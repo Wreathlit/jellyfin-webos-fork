@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict');
-const { checkManifest } = require('../../tools/check-injected-assets');
+const { checkManifest, injectedModulePaths } = require('../../tools/check-injected-assets');
 const { extractArray } = require('../../tools/extract-array');
 
 const runtime = 'js/injected/core/runtime.js';
@@ -20,6 +20,8 @@ function check(order, styles = [css]) {
     return checkManifest({ scripts: order, styles }, [runtime, provider, consumer, other], url => sources[url]);
 }
 
+assert.deepEqual(injectedModulePaths(['ui\\late.JS', 'core/new.Js', 'ui/readme.md']),
+    ['js/injected/ui/late.JS', 'js/injected/core/new.Js']);
 assert.deepEqual(check(scripts), []);
 assert.deepEqual(check([runtime, other, provider, consumer, main]), [], 'unrelated modules can move');
 assert.match(check([runtime, consumer, provider, other, main]).join(), /requires alias/);
@@ -30,6 +32,24 @@ assert.match(check([runtime, provider, provider, consumer, other, main]).join(),
 assert.match(check(scripts, [css, css]).join(), /Duplicate asset/);
 assert.match(check(scripts, []).join(), /Missing stylesheet/);
 assert.match(check([...scripts, 'missing.js']).join(), /Missing script/);
+for (const lookup of [
+    "Runtime['get']('alias')",
+    "window.__JellyfinWebOSPatchRuntime.get('alias')",
+    "const registry = window['__JellyfinWebOSPatchRuntime']; registry.get('alias')",
+    "let registry; registry = window.__JellyfinWebOSPatchRuntime; registry.get('alias')",
+    "var registry = Runtime; registry['get']('alias')"
+]) {
+    sources[other] = lookup;
+    assert.deepEqual(check(scripts), []);
+    assert.match(check([runtime, other, provider, consumer, main]).join(), /requires alias/, lookup);
+}
+sources[other] = "const api = window.__JellyfinWebOSPatchRuntime; api['define']('a', {});";
+assert.match(check(scripts).join(), /Duplicate module: a/);
+sources[other] = "Runtime[get]('unknown');";
+assert.doesNotMatch(check(scripts).join(), /requires unknown/, 'a variable named get is not the method name');
+sources[other] = "const api = Runtime; function useMap(api) { api.get('unrelated'); } api.get('alias');";
+assert.deepEqual(check(scripts), [], 'a local parameter shadows the registry');
+assert.match(check([runtime, other, provider, consumer, main]).join(), /requires alias/);
 sources[other] = "Runtime.define('a', {});";
 assert.match(check(scripts).join(), /Duplicate module/);
 

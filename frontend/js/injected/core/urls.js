@@ -111,7 +111,20 @@
         return pathname;
     }
 
+    // A renderer or download can start before the next media session is
+    // announced. Keep just the two identifiers from Jellyfin's delivery URL.
+    function getSubtitleTarget(url) {
+        var parts = /\/videos\/([^/]+)\/([^/]+)\/subtitles\//i.exec(getUrlPathname(url));
+        return parts ? { itemId: parts[1], sourceId: parts[2] } : null;
+    }
+
+    function matchesSubtitleTarget(target, itemId, sourceId) {
+        return !!target && target.itemId === itemId && (!sourceId || target.sourceId === sourceId);
+    }
+
     Runtime.define('core.urls', {
+        getSubtitleTarget: getSubtitleTarget,
+        matchesSubtitleTarget: matchesSubtitleTarget,
         escapeRegExp: escapeRegExp,
         normalizeUrlInput: normalizeUrlInput,
         splitUrlComponents: splitUrlComponents,

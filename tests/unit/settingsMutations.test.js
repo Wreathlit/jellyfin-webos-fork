@@ -76,6 +76,28 @@ deliver(change(select, [native], injected));
 assert.ok(select.options.some(option => option.value === '120000000'), 'a rebuild restores dropped options');
 assert.strictEqual(patches, 2);
 
+const nativeSection = createElement('section');
+page.appendChild(nativeSection);
+deliver(change(page, [nativeSection]));
+assert.strictEqual(root.nextSibling, null, 'late native sections go before the webOS controls');
+const afterMove = patches;
+deliver(change(page, [], [root]), change(page, [root]));
+assert.strictEqual(patches, afterMove, 'moving the section must not start a second refresh');
+
+// A filename hint can hide the legacy PGS group long before the script
+// download completes. Only a successful inspection can undo that hint.
+for (const body of ['var noop=1;', 'createPgsRenderer();getRendererModeByPlatform();', null]) {
+    const script = createElement('script');
+    script.src = 'https://server.example/web/libbitsub.' + state.xhrRequests.length + '.chunk.js';
+    document.head.appendChild(script);
+    clock.tick(1000);
+    assert.strictEqual(root.querySelector('.webos-settings-group-pgs'), null);
+    state.xhrRequests.at(-1).respond(body ? 200 : 500, body || '');
+    clock.tick(300);
+    assert.strictEqual(!!root.querySelector('.webos-settings-group-pgs'), !!body,
+        'a late inspection must reconcile controls with the detected backend');
+}
+
 page.removeChild(root);
 deliver(change(page, [], [root]));
 assert.ok(page.querySelector('.webos-settings-section-root'), 'a removed settings section is remounted');
@@ -87,6 +109,23 @@ document.body.appendChild(group);
 deliver(change(document.body, [group]));
 assert.ok(page.querySelector('.webos-settings-section-root'), 'nested anchors are found in a replacement view');
 page.classList.add('hide');
+const visible = createElement('div');
+const inner = createElement('div');
+inner.appendChild(createElement('div', { className: 'checkboxContainer fldEnableDts' }));
+visible.appendChild(inner);
+document.body.appendChild(visible);
+deliver(change(document.body, [visible]));
+const section = inner.querySelector('.webos-settings-section-root');
+assert.ok(section, 'an older hidden page must not capture the controls');
+assert.strictEqual(page.querySelector('.webos-settings-section-root'), null);
+const laterFields = createElement('div');
+laterFields.appendChild(createElement('div', { className: 'inputContainer' }));
+laterFields.appendChild(createElement('div', { className: 'selectContainer' }));
+visible.appendChild(laterFields);
+deliver(change(visible, [laterFields]));
+assert.strictEqual(section.parentNode, visible, 'only native controls count when choosing the completed form');
+assert.strictEqual(section.nextSibling, null);
+visible.classList.add('hide');
 window.location.hash = '#/home';
 window.dispatchEvent({ type: 'hashchange' });
 clock.tick(1000);

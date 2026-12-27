@@ -3,17 +3,17 @@
     'use strict';
 
     var Runtime = window.__JellyfinWebOSPatchRuntime;
-    var webOSPlaybackInfoPatches = Runtime.get('playback.playbackInfoPatches');
+    var urls = Runtime.get('core.urls');
     var latestSubtitleRequest = null;
 
     function isSubtitleDeliveryUrl(url) {
-        return webOSPlaybackInfoPatches.getUrlPathname(url).toLowerCase().indexOf('/subtitles/') !== -1;
+        return urls.getUrlPathname(url).toLowerCase().indexOf('/subtitles/') !== -1;
     }
 
     function beginSubtitleRequest(url) {
         // Only the most recently started request can update the overlay.
         // Retain neither the query string nor the response/renderer.
-        var path = webOSPlaybackInfoPatches.getUrlPathname(url);
+        var path = urls.getUrlPathname(url);
         var videos = path.toLowerCase().indexOf('/videos/');
         latestSubtitleRequest = {
             path: videos === -1 ? path : path.substring(videos),
@@ -110,12 +110,18 @@
         });
     }
 
+    function reset(itemId, sourceId) {
+        if (itemId && latestSubtitleRequest
+            && urls.matchesSubtitleTarget(urls.getSubtitleTarget(latestSubtitleRequest.path), itemId, sourceId)) return;
+        latestSubtitleRequest = null;
+    }
+
     Runtime.define('diagnostics.subtitleFetch', {
         matches: isSubtitleDeliveryUrl,
         begin: beginSubtitleRequest,
         inspectFetch: inspectSubtitleFetchResult,
         sendXhr: sendXhr,
         format: formatSubtitleRequest,
-        reset: function () { latestSubtitleRequest = null; }
+        reset: reset
     });
 })(window);

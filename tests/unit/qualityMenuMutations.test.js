@@ -114,3 +114,24 @@ function sheet(env, parent, labels) {
     assert.deepEqual(env.picks, [[120000000, 'action-sheet'], [2000000, 'action-sheet']],
         'reopening a cached dialog must not duplicate its click handler');
 }
+
+{
+    const env = setup();
+    const menu = sheet(env, env.document.body, ['Auto', '60 Mbps', '20 Mbps']);
+    env.observer.trigger([added(menu.dialog)]);
+    function replaceRows(labels) {
+        const removedNodes = menu.scroller.children.slice();
+        for (const row of removedNodes) menu.scroller.removeChild(row);
+        const addedNodes = labels.map(label => menu.add(label).parentNode);
+        env.observer.trigger([{ type: 'childList', target: menu.scroller, removedNodes, addedNodes }]);
+        env.clock.tick(80);
+    }
+    replaceRows(['English', 'Chinese', 'Off']);
+    menu.scroller.firstChild.click();
+    assert.deepEqual(env.picks, [], 'a repurposed sheet must not report track clicks as quality changes');
+    replaceRows(['Auto', '60 Mbps', '20 Mbps']);
+    assert.deepEqual(menu.scroller.children.map(row => row.textContent),
+        ['Auto', '120 Mbps', '100 Mbps', '95 Mbps', '80 Mbps', '60 Mbps', '20 Mbps']);
+    menu.scroller.children[1].click();
+    assert.deepEqual(env.picks, [[120000000, 'action-sheet']], 'handle one selection after rebuilding the menu');
+}

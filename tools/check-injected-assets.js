@@ -14,6 +14,46 @@ function readManifest() {
     };
 }
 
+function propertyName(member) {
+    return member.computed ? member.property.value : member.property.name;
+}
+
+function isRuntime(node, aliases) {
+    if (!node) return false;
+    if (node.type === 'Identifier') return aliases.has(node.name);
+    if (node.type === 'MemberExpression') {
+        return node.object.name === 'window' && propertyName(node) === '__JellyfinWebOSPatchRuntime';
+    }
+    // The older modules initialize the registry with a chained assignment.
+    if (node.type === 'AssignmentExpression' && node.operator === '=') return isRuntime(node.right, aliases);
+    return node.type === 'LogicalExpression' && node.operator === '||' && isRuntime(node.left, aliases);
+}
+
+// Follow local registry names without treating an unrelated map.get() in
+// another function as an injected dependency.
+function visitRuntimeCalls(source, visit) {
+    visitNodes(source, (node, aliases) => {
+        if (node.type === 'FunctionExpression' || node.type === 'FunctionDeclaration' || node.type === 'ArrowFunctionExpression') {
+            const local = new Set(aliases);
+            for (const param of node.params) local.delete(param.name);
+            return local;
+        }
+        const declaration = node.type === 'VariableDeclarator';
+        if (declaration || (node.type === 'AssignmentExpression' && node.operator === '=')) {
+            const target = declaration ? node.id : node.left;
+            if (target.type !== 'Identifier') return;
+            if (isRuntime(declaration ? node.init : node.right, aliases)) aliases.add(target.name);
+            else aliases.delete(target.name);
+            return;
+        }
+        if (node.type !== 'CallExpression' || node.callee.type !== 'MemberExpression') return;
+        const method = propertyName(node.callee);
+        if ((method === 'define' || method === 'get') && isRuntime(node.callee.object, aliases)) {
+            visit(method, node.arguments[0]?.value);
+        }
+    }, new Set(['Runtime', 'webOSPatchRuntime']));
+}
+
 // Verify actual module dependencies, including lazy reads: the test harness
 // can stop at any module and should still be able to exercise its API.
 function checkManifest({ scripts, styles }, modules, readScript) {
@@ -36,11 +76,7 @@ function checkManifest({ scripts, styles }, modules, readScript) {
             errors.push('Missing script: ' + url);
             continue;
         }
-        visitNodes(source, 'CallExpression', ({ callee, arguments: args }) => {
-            if (callee.type !== 'MemberExpression' || !['Runtime', 'webOSPatchRuntime'].includes(callee.object.name)) return;
-            const method = callee.property.name;
-            if (method !== 'define' && method !== 'get') return;
-            const name = args[0]?.value;
+        visitRuntimeCalls(source, (method, name) => {
             if (typeof name !== 'string') {
                 errors.push(url + ' needs a literal module name for ' + method);
             } else if (method === 'define') {
@@ -54,11 +90,14 @@ function checkManifest({ scripts, styles }, modules, readScript) {
     return errors;
 }
 
+function injectedModulePaths(files) {
+    return files.filter(file => path.extname(file).toLowerCase() === '.js')
+        .map(file => 'js/injected/' + file.replace(/\\/g, '/'));
+}
+
 function main() {
     const manifest = readManifest();
-    const modules = fs.readdirSync(path.join(frontend, 'js/injected'), { recursive: true })
-        .filter(file => file.endsWith('.js'))
-        .map(file => 'js/injected/' + file.replace(/\\/g, '/'));
+    const modules = injectedModulePaths(fs.readdirSync(path.join(frontend, 'js/injected'), { recursive: true }));
     const errors = checkManifest(manifest, modules, url => {
         const file = path.join(frontend, url);
         return fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null;
@@ -80,4 +119,4 @@ function main() {
 }
 
 if (require.main === module) main();
-module.exports = { readManifest, checkManifest };
+module.exports = { readManifest, checkManifest, injectedModulePaths };

@@ -42,6 +42,7 @@ function assertCanStillCancel(shell, pending) {
     assert.ok(shell.subscriptions[0].cancelled);
     shell.getDeviceInfoCallback()({});
     assert.strictEqual(shell.contentFrame.src, saved.new.hosturl);
+    assert.strictEqual(shell.storageReads('connected_servers'), 3, 'successful navigation defers refreshing the hidden picker');
     const page = createContentDocument(saved.new.hosturl);
     shell.setContentDocument(page);
     shell.contentFrame.dispatchTestEvent('load');
@@ -61,6 +62,14 @@ function assertCanStillCancel(shell, pending) {
 {
     const shell = loadShell();
     shell.getDeviceInfoCallback()({});
+    const list = shell.context.serverList;
+    shell.seedStorage('connected_servers', {
+        previous: { baseurl: 'https://previous.example', id: 'previous' }
+    });
+    list.refresh();
+    shell.seedStorage('connected_servers', {
+        current: { baseurl: 'https://target.example', id: 'server-id' }
+    });
     shell.context.frameHandoff.start('https://target.example/web/', {}, 'server-id');
     shell.setContentDocument(createContentDocument('https://redirect.example/web/'));
     shell.contentFrame.dispatchTestEvent('load');
@@ -69,7 +78,26 @@ function assertCanStillCancel(shell, pending) {
     assert.ok(validation.aborted, 'the injection timeout must release redirect validation');
     assert.strictEqual(shell.contentFrame.src, '');
     assert.strictEqual(shell.subscriptions.length, 2);
+    assert.ok(shell.getServerCard('server_current'), 'on timeout, the picker must show the newly saved server');
+    assert.strictEqual(shell.getServerCard('server_previous'), null, 'evicted cards must disappear after a timeout');
     assert.match(shell.context.document.querySelector('#error').textContent, /Failed to load Jellyfin Web/);
+}
+
+for (const end of ['manifest error', 'manifest abort', 'asset error', 'asset abort']) {
+    const shell = loadShell();
+    shell.seedStorage('connected_servers', Object.fromEntries(['a', 'b', 'c', 'd'].map(id =>
+        [id, { baseurl: 'https://' + id + '.example', id }])));
+    shell.context.Init();
+    connectTo(shell, 'https://new.example');
+    shell.ajaxRequests[0].settings.success({ Id: 'new', ServerName: 'New' });
+    if (end.startsWith('asset')) shell.ajaxRequests[1].settings.success({});
+    if (end.endsWith('abort')) shell.context.abort();
+    else if (end === 'manifest error') shell.ajaxRequests[1].settings.error({ error: 'timeout' });
+    else shell.xhrRequests[0].onerror();
+
+    assert.strictEqual(shell.context.document.querySelector('#busy').style.display, 'none', end);
+    assert.strictEqual(shell.getServerCard('server_d'), null, 'discard the evicted server on ' + end);
+    assert.strictEqual(shell.getServerCard('server_new').querySelector('button').value, 'https://new.example', end);
 }
 
 // Local asset requests can complete after the user cancels and connects elsewhere.
@@ -447,6 +475,59 @@ function countDeviceInfoInjections(contentDocument) {
 }
 
 {
+    const shell = loadShell();
+    const first = { Id: 'srv', Address: 'http://first.example' };
+    const second = { Id: 'srv', Address: 'http://second.example' };
+    const verified = { ProductName: 'Jellyfin Server', Id: 'srv' };
+    const button = () => shell.getServerCard('server_srv')?.querySelector('button').value;
+    shell.announce(first);
+    const old = shell.ajaxRequests[0];
+    shell.announce({ ...first });
+    assert.strictEqual(shell.ajaxRequests.length, 1, 'coalesce pending checks at the same address');
+    shell.announce(second);
+    assert.ok(old.aborted, 'a moved endpoint replaces its pending verification');
+    old.settings.success(verified);
+    assert.strictEqual(button(), undefined, 'late verification cannot insert an old address');
+    shell.announce(second);
+    assert.strictEqual(shell.ajaxRequests.length, 2, 'the new verification is still pending');
+    shell.ajaxRequests[1].settings.success(verified);
+    assert.strictEqual(button(), second.Address);
+
+    shell.announce(first);
+    shell.announce(second);
+    shell.ajaxRequests[2].settings.success(verified);
+    assert.strictEqual(button(), second.Address, 'returning to the known address retires the pending move');
+    assert.strictEqual(shell.ajaxRequests.length, 3);
+}
+
+{
+    const shell = loadShell();
+    const server = { Id: 'srv', Address: 'http://local.example' };
+    const verified = { ProductName: 'Jellyfin Server', Id: 'srv' };
+    const previous = shell.subscriptions[0].options;
+    shell.announce(server);
+    previous.onSuccess({ full: true, results: {} });
+    shell.ajaxRequests[0].settings.success(verified);
+    assert.strictEqual(shell.getServerCard('server_srv'), null, 'an expired first verification cannot revive a card');
+
+    shell.announce(server);
+    shell.context.serverList.stopDiscovery();
+    shell.context.serverList.startDiscovery();
+    shell.announce(server);
+    previous.onSuccess({ full: true, results: {} });
+    previous.onFailure({ error: 'late' });
+    shell.ajaxRequests[1].settings.error({ error: 'late' });
+    shell.announce(server);
+    assert.strictEqual(shell.ajaxRequests.length, 3, 'stale subscriptions and errors cannot clear the new check');
+    shell.ajaxRequests[2].settings.success(verified);
+    assert.ok(shell.getServerCard('server_srv'));
+    previous.onSuccess({ full: true, results: {} });
+    assert.ok(shell.getServerCard('server_srv'), 'a cancelled subscription cannot remove current cards');
+    shell.subscriptions[1].options.onSuccess({ full: true, results: {} });
+    assert.strictEqual(shell.getServerCard('server_srv'), null);
+}
+
+{
     // A record saved without a name must not render the literal "undefined".
     const shell = loadShell();
 
@@ -486,6 +567,9 @@ function countDeviceInfoInjections(contentDocument) {
     assert.ok(!saved['old-id'], 'the stale identity must be dropped');
 
     const replacement = saved['new-id'];
+    assert.strictEqual(shell.getServerCard('server_old-id'), null, 'the rejected identity must leave the picker');
+    const replacementCard = shell.getServerCard('server_new-id');
+    assert.strictEqual(replacementCard.querySelector('.server_card_title').innerText, 'Living Room');
     assert.strictEqual(replacement.Name, 'Living Room', 'the saved name must survive a declined reconnect');
     assert.strictEqual(replacement.Address, 'server.example');
     assert.strictEqual(replacement.hosturl, 'https://server.example/web/index.html');

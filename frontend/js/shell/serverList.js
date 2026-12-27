@@ -259,7 +259,15 @@ window.WebOSShell.createServerList = function (options) {
         server_card.querySelector("button").value = serverAddress;
     }
 
-    var servers_verifying = {};
+    var servers_verifying = Object.create(null);
+
+    function cancelVerification(id) {
+        var pending = servers_verifying[id];
+        if (!pending) return;
+        // A synchronous abort callback must see this request as retired.
+        delete servers_verifying[id];
+        if (pending.request) pending.request.abort();
+    }
 
     function verifyThenAdd(server) {
         if (!server || typeof server !== 'object' || typeof server.Id !== 'string' || !server.Id) {
@@ -269,36 +277,26 @@ window.WebOSShell.createServerList = function (options) {
             options.debugLog("Ignoring discovered server with invalid address:", server.Address);
             return;
         }
-        // The service re-broadcasts every ~15s and rewrites Address each time, so
-        // re-verify whenever the address moved (DHCP lease change, network
-        // reconfiguration, PublishedServerUrl edit). Skipping an unchanged address
-        // keeps the steady-state request count at zero; the previous "verified
-        // once, never again" flag left the first-seen address rendered — and
-        // selected — for the lifetime of the app process.
+        var pending = servers_verifying[server.Id];
+        if (pending && pending.address === server.Address) return;
+        // Returning to an already verified address must also retire a move
+        // that was announced but has not finished verification.
+        if (pending) cancelVerification(server.Id);
         var knownServer = discovered_servers[server.Id];
-        if (knownServer && knownServer.Address === server.Address) {
-            return;
-        }
-        // servers_verifying is strictly an in-flight marker; every terminal handler
-        // clears it so a later address change can be checked.
-        if (servers_verifying[server.Id]) {
-            return;
-        }
-        servers_verifying[server.Id] = server;
+        if (knownServer && knownServer.Address === server.Address) return;
 
-        ajax.request(options.normalizeUrl(server.Address + "/System/Info/Public"), {
+        var verification = { address: server.Address };
+        servers_verifying[server.Id] = verification;
+        function finish() {
+            if (servers_verifying[server.Id] !== verification) return false;
+            delete servers_verifying[server.Id];
+            return true;
+        }
+
+        verification.request = ajax.request(options.normalizeUrl(server.Address + "/System/Info/Public"), {
             method: "GET",
             success: function (data) {
-                options.debugLog("success");
-                options.debugLog(server);
-                options.debugLog(data);
-
-                delete servers_verifying[server.Id];
-
-                // TODO: Do we want to autodiscover only Jellyfin servers, or anything that responds to "who is JellyfinServer?"
-                if (data.ProductName != "Jellyfin Server") {
-                    return;
-                }
+                if (!finish() || !data || data.ProductName !== "Jellyfin Server") return;
 
                 // Bind the announced identity to the response. A responder that
                 // does not claim the Id it was broadcast under is not the server
@@ -323,17 +321,8 @@ window.WebOSShell.createServerList = function (options) {
                 // impersonate the saved entry.
                 refreshServerList();
             },
-            error: function (data) {
-                options.debugLog("error");
-                options.debugLog(server);
-                options.debugLog(data);
-                delete servers_verifying[server.Id];
-            },
-            abort: function () {
-                options.debugLog("abort");
-                options.debugLog(server);
-                delete servers_verifying[server.Id];
-            },
+            error: finish,
+            abort: finish,
             timeout: 5000
         });
     }
@@ -350,11 +339,14 @@ window.WebOSShell.createServerList = function (options) {
         // nothing else), so passing it only made the failure path look handled.
         // The service keys subscriptions on the uniqueToken LS2 attaches to the
         // message, not on anything sent in parameters, so that went unread too.
-        var failed = false;
-        var request = webOS.service.request("luna://org.jellyfin.webos.service", {
+        // The bridge may invoke callbacks before request() returns.
+        var subscription = {};
+        discover = subscription;
+        subscription.request = webOS.service.request("luna://org.jellyfin.webos.service", {
             method: "discover",
             subscribe: true,
             onSuccess: function (args) {
+                if (discover !== subscription) return;
                 options.debugJsonLog('OK:', args);
 
                 if (args.results) {
@@ -363,11 +355,15 @@ window.WebOSShell.createServerList = function (options) {
                     // update, which is why an offline server used to keep its card
                     // for the lifetime of the app.
                     if (args.full === true) {
+                        for (var id in servers_verifying) {
+                            if (!Object.prototype.hasOwnProperty.call(args.results, id)) {
+                                cancelVerification(id);
+                            }
+                        }
                         var removedAny = false;
                         for (var known_id in discovered_servers) {
                             if (!Object.prototype.hasOwnProperty.call(args.results, known_id)) {
                                 delete discovered_servers[known_id];
-                                delete servers_verifying[known_id];
                                 removedAny = true;
                             }
                         }
@@ -387,24 +383,24 @@ window.WebOSShell.createServerList = function (options) {
                 // handle set made every later startDiscovery() return at the guard
                 // above, so the picker silently stopped finding servers for the
                 // rest of the app's life.
-                failed = true;
-                if (discover && discover === request) {
+                if (discover === subscription) {
                     stopDiscovery();
                 }
             }
         });
-
-        discover = failed ? null : request;
     }
 
     function stopDiscovery() {
-        if (discover) {
+        if (!discover) return;
+        var request = discover.request;
+        discover = null;
+        for (var id in servers_verifying) cancelVerification(id);
+        if (request) {
             try {
-                discover.cancel();
+                request.cancel();
             } catch (err) {
                 console.warn(err);
             }
-            discover = null;
         }
     }
 

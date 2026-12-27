@@ -35,8 +35,9 @@
                     playback.sourceId = null;
                 }
                 // Only a resolved prefetch may cross the playback boundary.
-                if (next !== PlaybackState.PLAYING && playback.prefetch && !playback.prefetch.pending) {
-                    playback.prefetch = null;
+                if (next !== PlaybackState.PLAYING && playback.prefetch) {
+                    if (!playback.prefetch.pending) playback.prefetch = null;
+                    else if (previous === PlaybackState.PLAYING) playback.prefetch.fromPreviousPlay = true;
                 }
             }
             return { previous: previous, explicitExit: explicitExit };
@@ -57,6 +58,10 @@
             playback.sourceId = sourceId;
             if (!matchesPlayback(playback.request, itemId, sourceId)) {
                 playback.request = matchesPlayback(playback.prefetch, itemId, sourceId) ? playback.prefetch : null;
+                playback.prefetch = null;
+            } else if (playback.prefetch && playback.prefetch.fromPreviousPlay && playback.prefetch.itemId !== itemId) {
+                // A different title won the handoff. Release the old candidate
+                // and its request headers, keeping alternatives from this play.
                 playback.prefetch = null;
             }
             return { switching: switching, itemChanged: itemChanged };

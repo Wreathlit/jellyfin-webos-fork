@@ -112,4 +112,12 @@ module.exports = async function () {
         'var methods=["loadPgsStreaming","beginPgs","appendPgs","finishPgs"];');
     clock.tick(600);
     assert.match(overlay.textContent, /PGS backend=libbitsub player=ok loader=miss glue=-/);
+
+    nativeShell.updateMediaSession({ itemId: 'before', mediaSourceId: 'a' });
+    const earlyTrack = request(22);
+    nativeShell.updateMediaSession({ itemId: 'movie', mediaSourceId: 'source' });
+    earlyTrack.respond(206, 'new');
+    expectOverlay('206 3b', 22);
+    nativeShell.updateMediaSession({ itemId: 'movie', mediaSourceId: 'other-version' });
+    expectOverlay('none');
 };

@@ -15,7 +15,7 @@
         getPgsForceMainThread: function () { return true; },
         getPgsPatchObjectReuse: function () { return true; },
         isDuringPlaybackScriptWindow: function () { return false; },
-        onLegacyPgsHidden: function () {},
+        onLegacyPgsVisibilityChanged: function () {},
         debugLog: function () {},
         warnLog: function () {}
     };
@@ -109,8 +109,8 @@
         }
     }
 
-    function resetTimingState(reason) {
-        pgs.resetTimingState();
+    function resetTimingState(reason, itemId, sourceId) {
+        pgs.resetTimingState(itemId, sourceId);
         ass.resetTimingState();
         deps.debugLog('Reset subtitle timing state (' + reason + ')');
     }

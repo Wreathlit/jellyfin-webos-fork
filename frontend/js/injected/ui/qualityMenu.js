@@ -301,53 +301,39 @@
         return null;
     }
 
+    function onQualityClick(event) {
+        var item = event.target;
+        while (item && item !== this
+            && (!item.classList || !item.classList.contains('actionSheetMenuItem'))) {
+            item = item.parentNode;
+        }
+        if (item && item !== this && onQualitySelectedCallback) {
+            var value = getMenuItemTextBitrate(item) || getAddedMenuItemBitrate(item);
+            onQualitySelectedCallback(value, 'action-sheet');
+        }
+    }
+
     function patchQualityActionSheet(dialog) {
-        if (!dialog) {
-            return false;
-        }
-        if (dialog.getAttribute('data-webos-bitrate-patched') === 'true') {
-            return false;
-        }
-
-        var menuItems = getActionSheetMenuItems(dialog);
-        if (!menuItems || !menuItems.length) {
-            return false;
-        }
-
-        var sheetInfo = getBitrateActionSheetInfo(menuItems);
+        // The same dialog can receive an entirely new set of rows. Reuse
+        // only the listener. A previous bitrate list says nothing about
+        // whether the current rows need extending or even represent quality.
+        var sheetInfo = getBitrateActionSheetInfo(getActionSheetMenuItems(dialog));
+        var hooked = dialog.getAttribute('data-webos-quality-click-hooked') === 'true';
         if (!sheetInfo.isBitrateSheet) {
+            if (hooked) {
+                dialog.removeEventListener('click', onQualityClick, true);
+                dialog.removeAttribute('data-webos-quality-click-hooked');
+            }
             return false;
         }
 
-        // Hook the click on every quality menu, including ones with nothing to
-        // extend. markQualitySelected is the only thing that ends the
-        // playback-start bitrate force, so gating this on hasHighBitrateCap
-        // meant an in-player downgrade on a 720p-or-lower source was silently
-        // re-raised for the rest of the force window — exactly the buffering
-        // case the user was trying to fix.
-        if (dialog.getAttribute('data-webos-quality-click-hooked') !== 'true') {
-            dialog.addEventListener('click', function (event) {
-                var item = event && event.target ? event.target : null;
-                while (item && item !== dialog
-                    && (!item.classList || !item.classList.contains('actionSheetMenuItem'))) {
-                    item = item.parentNode;
-                }
-                var selectedItem = item && item !== dialog ? item : null;
-                if (selectedItem && onQualitySelectedCallback) {
-                    var value = getMenuItemTextBitrate(selectedItem) || getAddedMenuItemBitrate(selectedItem);
-                    onQualitySelectedCallback(value, 'action-sheet');
-                }
-            }, true);
+        // An explicit quality choice ends startup forcing even on 720p
+        // menus that have no 60 Mbps row and need no extra options.
+        if (!hooked) {
+            dialog.addEventListener('click', onQualityClick, true);
             dialog.setAttribute('data-webos-quality-click-hooked', 'true');
         }
-
-        // Only menus that show the legacy 60 Mbps ceiling get the extra
-        // options; padding a 720p menu with 120 Mbps entries would be nonsense.
-        // Left unmarked so a menu still being populated is reclassified on the
-        // next mutation.
-        if (!sheetInfo.hasHighBitrateCap) {
-            return false;
-        }
+        if (!sheetInfo.hasHighBitrateCap) return false;
 
         var templateButton = sheetInfo.rows[0].item;
         var listParent = templateButton.parentNode;
@@ -366,8 +352,6 @@
             sheetInfo.bitrateIds[extraBitrate] = true;
             added++;
         }
-
-        dialog.setAttribute('data-webos-bitrate-patched', 'true');
 
         if (added > 0) {
             logDebug('Added extra bitrate options for local network playback:', added);

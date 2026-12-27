@@ -26,6 +26,10 @@
     ];
     var PLAYBACK_SETTINGS_ANCHOR_SELECTOR = PLAYBACK_SETTINGS_ANCHOR_SELECTORS.join(',');
     var SETTINGS_CHANGE_SELECTOR = PLAYBACK_SETTINGS_ANCHOR_SELECTOR + ',.webos-settings-section-root';
+    var NATIVE_CONTROLS = '.checkboxContainer,.selectContainer,.inputContainer';
+    // Remember the placement without retaining a discarded page. A late
+    // sibling affects ordering, while a late field can complete an outer form.
+    var settingsParents = new WeakMap();
 
     var initialized = false;
     var observerRecheckTimer = null;
@@ -156,22 +160,28 @@
     }
 
     function getPlaybackSettingsAnchor() {
+        // Cached pages can precede the active view, including a second
+        // instance of the same selector. Prefer a visible control, keeping
+        // the fallback for pages built before they become visible.
+        var hidden = null;
         for (var i = 0; i < PLAYBACK_SETTINGS_ANCHOR_SELECTORS.length; i++) {
-            var anchor = getNearestControlContainer(document.querySelector(PLAYBACK_SETTINGS_ANCHOR_SELECTORS[i]));
-            if (anchor) {
-                return anchor;
+            var matches = document.querySelectorAll(PLAYBACK_SETTINGS_ANCHOR_SELECTORS[i]);
+            for (var j = 0; j < matches.length; j++) {
+                var anchor = getNearestControlContainer(matches[j]);
+                if (!hasClassInAncestry(anchor, 'hide')) return anchor;
+                if (!hidden) hidden = anchor;
             }
         }
-        return null;
+        return hidden;
     }
 
-    function isValidPlaybackSettingsRoot(candidate, selector) {
-        if (!candidate || candidate === document.body || !candidate.querySelector) {
-            return false;
+    function hasEnoughNativeControls(candidate) {
+        var controls = candidate.querySelectorAll(NATIVE_CONTROLS);
+        var count = 0;
+        for (var i = 0; i < controls.length; i++) {
+            if (!isInsideSettingsRoot(controls[i]) && ++count >= 3) return true;
         }
-
-        return !!(candidate.querySelector(selector)
-            && candidate.querySelectorAll('.checkboxContainer,.selectContainer,.inputContainer').length >= 3);
+        return false;
     }
 
     function getPlaybackSettingsRoot(settingsAnchor) {
@@ -184,7 +194,7 @@
                 if (!fallbackRoot) {
                     fallbackRoot = current;
                 }
-                if (isValidPlaybackSettingsRoot(current, selector)) {
+                if (hasEnoughNativeControls(current)) {
                     return current;
                 }
             }
@@ -213,6 +223,7 @@
     }
 
     function removeSettingsRoot() {
+        settingsParents = new WeakMap();
         var root = document.querySelector('.webos-settings-section-root');
         if (root && root.parentNode) {
             root.parentNode.removeChild(root);
@@ -229,6 +240,10 @@
         var root = document.querySelector('.webos-settings-section-root') || createSettingsRoot();
         if (root.parentNode !== playbackSettingsRoot || root.nextSibling) {
             playbackSettingsRoot.appendChild(root);
+        }
+        settingsParents = new WeakMap();
+        for (var node = playbackSettingsRoot; node && node !== document.body; node = node.parentNode) {
+            settingsParents.set(node, node === playbackSettingsRoot ? 'host' : 'ancestor');
         }
         ensureSettingsRootHeading(root);
         return root;
@@ -509,19 +524,24 @@
             'webos-settings-section-root');
     }
 
-    function changesSettings(nodes, inQualityControl, added) {
+    function changesSettings(nodes, inQualityControl, added, parentRole) {
+        var selector = parentRole ? SETTINGS_CHANGE_SELECTOR + ',' + NATIVE_CONTROLS : SETTINGS_CHANGE_SELECTOR;
         for (var i = 0; nodes && i < nodes.length; i++) {
             var node = nodes[i];
             if (node.nodeType !== 1) continue;
             // Ignore additions made by ensureControls itself. Removals still
             // matter when the native page replaces a select or the section.
-            if (added && node.classList.contains('webos-settings-section-root')) continue;
+            if (node.classList.contains('webos-settings-section-root')) {
+                if (added || settingsParents.get(node.parentNode) === 'host') continue;
+                return true;
+            }
             if (inQualityControl) {
                 if (added && node.getAttribute('data-webos-added') === 'true') continue;
                 return true;
             }
-            if (elementMatchesSelector(node, SETTINGS_CHANGE_SELECTOR)) return true;
-            if (node.children.length && node.querySelector(SETTINGS_CHANGE_SELECTOR)) return true;
+            if (added && parentRole === 'host') return true;
+            if (elementMatchesSelector(node, selector)) return true;
+            if (node.children.length && node.querySelector(selector)) return true;
         }
         return false;
     }
@@ -535,8 +555,9 @@
             if (isInsideSettingsRoot(target)) continue;
             var inQualityControl = hasClassInAncestry(target, 'selectVideoInNetworkQuality')
                 || hasClassInAncestry(target, 'selectVideoInternetQuality');
-            if (changesSettings(mutation.addedNodes, inQualityControl, true)
-                || changesSettings(mutation.removedNodes, inQualityControl, false)) return true;
+            var parentRole = settingsParents.get(target);
+            if (changesSettings(mutation.addedNodes, inQualityControl, true, parentRole)
+                || changesSettings(mutation.removedNodes, inQualityControl, false, parentRole)) return true;
         }
         return false;
     }

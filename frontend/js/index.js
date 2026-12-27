@@ -100,10 +100,8 @@ var frameHandoff = window.WebOSShell.createHandoff({
     },
     showPicker: function (error) {
         serverList.startDiscovery();
-        // A server connected during this session may have replaced an older card.
-        if (!error) {
-            serverList.refresh();
-        }
+        // Connection saves the server before injection, even if the frame times out.
+        serverList.refresh();
         document.querySelector('.container').style.display = '';
         hideConnecting();
         if (error) {

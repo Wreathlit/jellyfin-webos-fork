@@ -3,6 +3,7 @@
     'use strict';
 
     var Runtime = window.__JellyfinWebOSPatchRuntime;
+    var urls = Runtime.get('core.urls');
     var createRateTracker = Runtime.createRateTracker;
     var cloneShallowObject = Runtime.cloneShallowObject;
     var findActiveVideo = Runtime.findActiveVideo;
@@ -197,6 +198,7 @@
         var workerSession = null;
         var startedAt = Date.now();
         var load = { count: 0, firstMs: null, doneMs: null, failed: false, cancelled: false, worker: '-' };
+        load.target = urls.getSubtitleTarget(renderer.subUrl);
         libbitsubPgsLoad = load;
 
         // init() awaits WASM and a timer before mounting and loading. Range
@@ -225,6 +227,7 @@
             if (download) renderer.__webOsPgsSignal = download.signal;
             renderer.dispose = function () {
                 if (this.disposed) return;
+                load.disposed = true;
                 if (load.doneMs === null && !load.failed) load.cancelled = true;
                 if (download) download.abort();
                 if (workerSession && this.state && this.state.sessionId === workerSession) {
@@ -356,9 +359,14 @@
         window.WebOSPgsRenderGuard = createPgsRenderGuard();
     }
 
-    function resetTimingState() {
+    function resetTimingState(itemId, sourceId) {
         monotonicMediaTimeEntries = [];
-        libbitsubPgsLoad = null;
+        // A new renderer can start indexing before updateMediaSession.
+        // With no recognizable URL, keep only a still-active renderer.
+        var load = libbitsubPgsLoad;
+        if (load && (!itemId || load.disposed || (load.target && !urls.matchesSubtitleTarget(load.target, itemId, sourceId)))) {
+            libbitsubPgsLoad = null;
+        }
         syncPgsRenderGuard();
     }
 
@@ -375,9 +383,11 @@
         // confirm is noise. Fetch failure is not evidence against the hint: a
         // cross-origin script may execute even when XHR cannot read it.
         if (pgsRendererBackendSource === 'url' && pgsRendererBackendHintUrl === src) {
+            var wasVisible = shouldShowLegacyPgsFeatures();
             pgsRendererBackend = 'unknown';
             pgsRendererBackendSource = '';
             pgsRendererBackendHintUrl = '';
+            notifyLegacyPgsVisibility(wasVisible);
             deps.debugLog('Retired unconfirmed PGS renderer URL hint:', src);
         }
     }
@@ -411,14 +421,18 @@
             return;
         }
 
+        var wasVisible = shouldShowLegacyPgsFeatures();
         pgsRendererBackend = backend;
         pgsRendererBackendSource = normalizedSource;
         pgsRendererBackendHintUrl = normalizedSource === 'url' ? (reason || '') : '';
         deps.debugLog('Detected PGS renderer backend:', backend, reason || 'script');
 
-        if (!shouldShowLegacyPgsFeatures()) {
-            deps.onLegacyPgsHidden();
-        }
+        notifyLegacyPgsVisibility(wasVisible);
+    }
+
+    function notifyLegacyPgsVisibility(wasVisible) {
+        var visible = shouldShowLegacyPgsFeatures();
+        if (visible !== wasVisible) deps.onLegacyPgsVisibilityChanged(visible);
     }
 
     function noteScriptUrl(src) {

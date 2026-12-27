@@ -1040,6 +1040,20 @@
         );
     }
 
+    // Missing or malformed flags leave a Transcode play method provisional.
+    function getVideoDirectFlag(transcodingInfo) {
+        if (!transcodingInfo || typeof transcodingInfo !== 'object') return null;
+        var value = Object.prototype.hasOwnProperty.call(transcodingInfo, 'IsVideoDirect')
+            ? transcodingInfo.IsVideoDirect
+            : transcodingInfo.isVideoDirect;
+        if (typeof value === 'boolean') return value;
+        if (typeof value !== 'string') return null;
+        value = value.toLowerCase();
+        if (value === 'true') return true;
+        if (value === 'false') return false;
+        return null;
+    }
+
     function getPlaybackVideoDeliveryFromSession(session) {
         if (!session || typeof session !== 'object') {
             return 'unknown';
@@ -1054,13 +1068,11 @@
         );
         var transcodingInfo = session.TranscodingInfo || session.transcodingInfo;
         if (transcodingInfo && typeof transcodingInfo === 'object') {
-            var isVideoDirect = Object.prototype.hasOwnProperty.call(transcodingInfo, 'IsVideoDirect')
-                ? transcodingInfo.IsVideoDirect
-                : transcodingInfo.isVideoDirect;
-            if (isVideoDirect === true || getLowerName(isVideoDirect) === 'true') {
+            var isVideoDirect = getVideoDirectFlag(transcodingInfo);
+            if (isVideoDirect === true) {
                 return playMethod === 'directplay' ? 'directplay' : 'directstream';
             }
-            if (isVideoDirect === false || getLowerName(isVideoDirect) === 'false') {
+            if (isVideoDirect === false) {
                 return 'transcode';
             }
 
@@ -1139,6 +1151,7 @@
         getPlaybackVideoDeliveryFromTranscodingUrl: getPlaybackVideoDeliveryFromTranscodingUrl,
         getPlaybackVideoDeliveryFromMediaSource: getPlaybackVideoDeliveryFromMediaSource,
         getPlaybackVideoDeliveryFromPlaybackInfoPayload: getPlaybackVideoDeliveryFromPlaybackInfoPayload,
+        getVideoDirectFlag: getVideoDirectFlag,
         getPlaybackVideoDeliveryFromSession: getPlaybackVideoDeliveryFromSession,
         combineDynamicRangeHints: combineDynamicRangeHints
     });

@@ -2,22 +2,22 @@ const acorn = require('acorn');
 
 // Read the shell and injected sources without executing them. Acorn is also
 // used by check-baseline. Comments and strings containing code are inert.
-function visitNodes(source, type, visit) {
-    function walk(node) {
+function visitNodes(source, visit, initialScope) {
+    function walk(node, scope) {
         if (!node || !node.type) return;
-        if (node.type === type) visit(node);
+        const childScope = visit(node, scope) ?? scope;
         for (const value of Object.values(node)) {
-            if (Array.isArray(value)) value.forEach(walk);
-            else if (value?.type) walk(value);
+            if (Array.isArray(value)) value.forEach(item => walk(item, childScope));
+            else if (value?.type) walk(value, childScope);
         }
     }
-    walk(acorn.parse(source, { ecmaVersion: 2018 }));
+    walk(acorn.parse(source, { ecmaVersion: 2018 }), initialScope);
 }
 
 function extractArray(source, name) {
     let entries;
-    visitNodes(source, 'VariableDeclarator', ({ id, init }) => {
-        if (id.name !== name) return;
+    visitNodes(source, ({ type, id, init }) => {
+        if (type !== 'VariableDeclarator' || id.name !== name) return;
         if (entries || init?.type !== 'ArrayExpression') {
             throw new Error('Expected one array declaration for ' + name);
         }

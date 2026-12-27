@@ -298,6 +298,18 @@ assert.strictEqual(hdr.getPlaybackVideoDeliveryFromSession({
 assert.strictEqual(hdr.getPlaybackVideoDeliveryFromSession({
     PlayState: { PlayMethod: 'DirectPlay' }
 }), 'directplay');
+assert.strictEqual(hdr.getPlaybackVideoDeliveryFromSession({
+    playState: { playMethod: 'Transcode' },
+    transcodingInfo: { isVideoDirect: 'TRUE' }
+}), 'directstream');
+assert.strictEqual(hdr.getPlaybackVideoDeliveryFromSession({
+    PlayState: { PlayMethod: 'DirectPlay' },
+    TranscodingInfo: { IsVideoDirect: 'false' }
+}), 'transcode');
+assert.strictEqual(hdr.getPlaybackVideoDeliveryFromSession({
+    PlayState: { PlayMethod: 'Transcode' },
+    TranscodingInfo: { IsVideoDirect: null, VideoCodec: 'copy' }
+}), 'directstream', 'an unset flag still allows explicit copy evidence');
 assert.strictEqual(hdr.normalizePlaybackVideoDelivery('DirectPlay'), 'directplay');
 assert.strictEqual(hdr.isPlaybackVideoCopiedOrDirect('directplay'), true);
 assert.strictEqual(hdr.isPlaybackVideoCopiedOrDirect('directstream'), true);

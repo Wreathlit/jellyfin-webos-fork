@@ -327,15 +327,19 @@
         }
         if (nextState === PlaybackState.IDLE) {
             lastPlaybackInfoMaxBitrateItemId = null;
-            pgsSubtitleDeliveryDiagnostic = 'none';
-            playbackTranscodeReasonsDiagnostic = 'none';
-            playbackVideoStreamDiagnostic = 'none';
-            webOSSubtitleRuntime.resetTimingState('playback-idle');
+            resetPlaybackDiagnostics('playback-idle');
             resetPlaybackVideoDelivery('playback-idle');
             setPlaybackDynamicRange('unknown', 'playback-idle');
         } else {
             refreshHdrUiDimming('playback-state');
         }
+    }
+
+    function resetPlaybackDiagnostics(reason) {
+        pgsSubtitleDeliveryDiagnostic = 'none';
+        playbackTranscodeReasonsDiagnostic = 'none';
+        playbackVideoStreamDiagnostic = 'none';
+        webOSSubtitleRuntime.resetTimingState(reason, playback.itemId, playback.sourceId);
     }
 
     function getDiagnosticsSnapshot() {
@@ -1121,7 +1125,8 @@
         var change = playback.selectItem(itemId, sourceId);
         if (!change) return;
         if (change.switching) {
-            webOSSubtitleFetch.reset();
+            resetPlaybackDiagnostics(reason);
+            webOSSubtitleFetch.reset(itemId, sourceId);
             mediaItemDynamicRangeInFlight = {};
             sessionProbe.reset();
             if (playback.state === PlaybackState.PLAYING) schedulePlaybackStartFallbackChecks(reason);
@@ -1657,8 +1662,8 @@
                         || isPlaybackStarting()
                         || !!playback.itemId;
                 },
-                onLegacyPgsHidden: function () {
-                    webOSSettingsInjection.removeLegacyPgsGroup();
+                onLegacyPgsVisibilityChanged: function (visible) {
+                    if (!visible) webOSSettingsInjection.removeLegacyPgsGroup();
                     webOSSettingsInjection.scheduleEnsureControls(true);
                 },
                 debugLog: debugLog,

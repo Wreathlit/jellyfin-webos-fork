@@ -172,9 +172,7 @@
             appliedSessionRead = read.order;
 
             var transcodingInfo = session && (session.TranscodingInfo || session.transcodingInfo);
-            var hasVideoDirect = !!(transcodingInfo
-                && (Object.prototype.hasOwnProperty.call(transcodingInfo, 'IsVideoDirect')
-                    || Object.prototype.hasOwnProperty.call(transcodingInfo, 'isVideoDirect')));
+            var hasVideoDirect = hdr.getVideoDirectFlag(transcodingInfo) !== null;
             // Authoritative exactly when the probe is done: the running session has
             // answered the question the probe was asking.
             var settled = hasVideoDirect || delivery === 'directplay' || delivery === 'directstream';

@@ -83,8 +83,9 @@ module.exports = async () => {
         assert.equal(worker.posted[1], chunk);
     }
     {
-        const { worker, blobs, requests, events, flushPromises, clock, window } = setup();
+        const { worker, blobs, requests, events, flushPromises, clock, window, nativeShell } = setup();
         const subtitles = window.__JellyfinWebOSPatchRuntime.get('subtitles.runtime');
+        nativeShell.updateMediaSession({ itemId: 'first' });
         subtitles.initWorkerInterception(); // A second init must not wrap the worker again.
         worker.postMessage(init);
         await flushPromises();
@@ -96,7 +97,7 @@ module.exports = async () => {
         ass.postMessage(sample);
         assert.equal(ass.posted.at(-1).currentTime, 10.1);
         assert.equal(sample.currentTime, 10, 'hold the original clock for warmup');
-        subtitles.resetTimingState('next title');
+        nativeShell.updateMediaSession({ itemId: 'next' });
         ass.postMessage(sample);
         assert.equal(ass.posted.at(-1), sample, 'a title switch clears the previous clock anchor');
         ass.terminate();

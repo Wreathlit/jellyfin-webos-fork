@@ -155,7 +155,59 @@ for (const boundary of ['continuous', 'fullscreen', 'idle']) {
     assert.strictEqual(runtime.isHdrDimmed(), false, 'accept a new title announced during exit');
 }
 
+for (const exit of ['idle', 'fullscreen', 'continuous', 'announcement']) {
+    const runtime = loadInjectedRuntime();
+    const shell = runtime.nativeShell;
+    playbackInfo(runtime)('SDR');
+    shell.enableFullscreen();
+    playbackInfo(runtime, 'b', 'episode2')('HDR10');
+    if (exit === 'idle') shell.hideMediaSession();
+    else if (exit === 'fullscreen') shell.disableFullscreen();
+    if (exit !== 'announcement') playbackInfo(runtime, 'c', 'other')('SDR');
+    if (exit === 'idle' || exit === 'fullscreen') {
+        shell.enableFullscreen();
+        shell.hideMediaSession();
+    } else {
+        shell.updateMediaSession({ itemId: 'other', mediaSourceId: 'c' });
+    }
+    shell.updateMediaSession({ itemId: 'episode2', mediaSourceId: 'b' });
+    assert.strictEqual(runtime.isHdrDimmed(), false, 'a skipped prefetch must expire after another title via ' + exit);
+}
+
+{
+    const runtime = loadInjectedRuntime();
+    const shell = runtime.nativeShell;
+    playbackInfo(runtime)('SDR');
+    shell.enableFullscreen();
+    playbackInfo(runtime, 'b', 'episode2')('HDR10');
+    shell.hideMediaSession();
+    playbackInfo(runtime, 'c', 'episode3')('SDR');
+    shell.updateMediaSession({ itemId: 'episode2', mediaSourceId: 'b' });
+    assert.strictEqual(runtime.isHdrDimmed(), true, 'a candidate lookup alone cannot discard the announced episode');
+}
+
 module.exports = async function checkAsyncPlaybackDecisions() {
+    for (const [initial, expectedCalls, dim] of [
+        [{ IsVideoDirect: null }, 2, true],
+        [{ isVideoDirect: '' }, 2, true],
+        [{ IsVideoDirect: false }, 1, false],
+        [{ isVideoDirect: 'false' }, 1, false],
+        [{ IsVideoDirect: null, VideoCodec: 'copy' }, 1, true]
+    ]) {
+        const runtime = loadInjectedRuntime();
+        let calls = 0;
+        runtime.respondToFetch(() => [{
+            DeviceId: 'test-device', NowPlayingItem: { Id: 'movie' },
+            PlayState: { MediaSourceId: 'a', PlayMethod: 'Transcode' },
+            TranscodingInfo: ++calls === 1 ? initial : { IsVideoDirect: true }
+        }]);
+        playbackInfo(runtime)('HDR10', 'Transcode');
+        runtime.nativeShell.enableFullscreen();
+        await runtime.settle(800);
+        await runtime.settle(2000);
+        assert.strictEqual(calls, expectedCalls, 'only a confirmed verdict stops probing: ' + JSON.stringify(initial));
+        assert.strictEqual(runtime.isHdrDimmed(), dim, 'use the confirmed verdict: ' + JSON.stringify(initial));
+    }
     for (const switchTitle of [false, true]) {
         const runtime = loadInjectedRuntime();
         const probe = Promise.withResolvers();
