@@ -37,6 +37,7 @@
     var SCRIPT_PATCH_MAX_CONCURRENT_INSPECTIONS = 3;
 
     var deps = {
+        patchNativePlayer: null,
         getDisableAssRenderAhead: function () { return true; },
         getAssTimeSyncFixEnabled: function () { return true; },
         getPgsForceMainThread: function () { return true; },
@@ -554,7 +555,7 @@
             deps.warnLog('PGS renderer critical patch did not match:', missingInfo);
         }
 
-        return result.text;
+        return deps.patchNativePlayer ? deps.patchNativePlayer(result.text) : result.text;
     }
 
     function dispatchScriptLoadEvent(script, type) {
@@ -1363,6 +1364,7 @@
             return;
         }
         deps = {
+            patchNativePlayer: options.patchNativePlayer || deps.patchNativePlayer,
             getDisableAssRenderAhead: options.getDisableAssRenderAhead || deps.getDisableAssRenderAhead,
             getAssTimeSyncFixEnabled: options.getAssTimeSyncFixEnabled || deps.getAssTimeSyncFixEnabled,
             getPgsForceMainThread: options.getPgsForceMainThread || deps.getPgsForceMainThread,

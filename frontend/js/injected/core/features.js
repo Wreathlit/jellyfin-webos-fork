@@ -56,6 +56,14 @@
     // tests/unit/featureRegistry.test.js asserts they match.
     var booleanDefinitions = [
         {
+            key: 'preferHdrHlsEnabled',
+            storageKey: 'webos_prefer_hdr_hls',
+            defaultValue: true,
+            title: 'webOS: Prefer HDR video copy over HLS',
+            description: 'Keep HDR10 on compatible HEVC streams when only the audio needs transcoding. Restart playback after changing this setting.',
+            group: 'hdr'
+        },
+        {
             key: 'lpcmAudioCopyEnabled',
             storageKey: 'webos_lpcm_audio_copy',
             defaultValue: false,

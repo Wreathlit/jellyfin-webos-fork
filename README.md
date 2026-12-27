@@ -55,6 +55,7 @@ The [feature registry](frontend/js/injected/core/features.js) defines the contro
 
 | Control | Default | When to change it |
 | --- | --- | --- |
+| [Prefer HDR video copy over HLS](docs/playback-diagnostics.md#hdr-hls-selection) | On | For HEVC HDR10/HDR10+ with incompatible audio, prefer the server's HDR copy option. Turn off to compare native HLS selection. |
 | HDR/DV UI brightness | 30% | Adjust the playback UI and ASS/PGS brightness from 5% to 100%. Video pixels stay unchanged. |
 | HDR/DV subtitle opacity | 62% | Adjust ASS/PGS overlay opacity from 25% to 100%. |
 | Allow LPCM/PCM audio copy | Off | Try with a receiver and audio path that support multichannel PCM. Applies to Direct Play only. |
@@ -64,7 +65,7 @@ The [feature registry](frontend/js/injected/core/features.js) defines the contro
 | Patch PGS object reuse | On | Prevent old subtitle images from reappearing on legacy `libpgs`. |
 | Playback diagnostics overlay | Off | Show playback decisions, subtitle progress and timing on the TV. |
 
-Restart playback after changing audio copy or renderer settings. The two
+Restart playback after changing HLS, audio copy or renderer settings. The two
 legacy PGS controls disappear when the client detects `libbitsub`. Progressive
 PGS loading and ASS font warmup run automatically on compatible players.
 

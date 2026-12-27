@@ -1138,6 +1138,7 @@
         toArray: toArray,
         normalizePlaybackVideoDelivery: normalizePlaybackVideoDelivery,
         isPlaybackVideoCopiedOrDirect: isPlaybackVideoCopiedOrDirect,
+        isImplicitVideoStreamCopy: isImplicitVideoStreamCopy,
         getPlaybackVideoDeliveryFromTranscodingUrl: getPlaybackVideoDeliveryFromTranscodingUrl,
         getPlaybackVideoDeliveryFromMediaSource: getPlaybackVideoDeliveryFromMediaSource,
         getPlaybackVideoDeliveryFromPlaybackInfoPayload: getPlaybackVideoDeliveryFromPlaybackInfoPayload,

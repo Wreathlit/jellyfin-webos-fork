@@ -42,6 +42,11 @@ const registry = loadFeatureRegistry();
 assert(registry, 'feature registry should register core.features');
 
 const expectedDefinitions = {
+    preferHdrHlsEnabled: {
+        storageKey: 'webos_prefer_hdr_hls',
+        defaultValue: true,
+        group: 'hdr'
+    },
     playbackDiagnosticsEnabled: {
         storageKey: 'webos_playback_diagnostics_overlay',
         defaultValue: false,
@@ -135,6 +140,8 @@ for (let i = 0; i < numberDefinitions.length; i++) {
 }
 
 assert.strictEqual(registry.getDefaultValue('playbackDiagnosticsEnabled', true), false);
+assert.strictEqual(registry.getInitialBooleanValue('preferHdrHlsEnabled', {}), true);
+assert.strictEqual(registry.getInitialBooleanValue('preferHdrHlsEnabled', { preferHdrHlsEnabled: false }), false);
 assert.strictEqual(registry.getDefaultValue('disableAssRenderAhead', false), true);
 assert.strictEqual(registry.getInitialBooleanValue('lpcmAudioCopyEnabled', {
     lpcmAudioCopyEnabled: true
@@ -172,6 +179,7 @@ assert.strictEqual(storage.values.webos_hdr_ui_dim_brightness, '0.33');
 assert.strictEqual(storage.values.webos_hdr_subtitle_opacity, '0.99');
 
 const payload = registry.createOverridePayload({
+    preferHdrHlsEnabled: false,
     playbackDiagnosticsEnabled: true,
     disableAssRenderAhead: false,
     assTimeSyncFixEnabled: true,
@@ -181,6 +189,7 @@ const payload = registry.createOverridePayload({
     unrelated: true
 });
 assert.deepStrictEqual(Object.keys(payload).sort(), keys);
+assert.strictEqual(payload.preferHdrHlsEnabled, false);
 assert.strictEqual(payload.unrelated, undefined);
 
 assert.strictEqual(registry.parseStoredBoolean('1', false), true);

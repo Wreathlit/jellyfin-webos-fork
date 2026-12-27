@@ -27,6 +27,8 @@ const BUNDLE_FILES = [
     'frontend/js/injected/playback/profilePatches.js',
     'frontend/js/injected/playback/hdrDecisions.js',
     'frontend/js/injected/playback/playbackInfoPatches.js',
+    'frontend/js/injected/playback/hdrHlsPlaylist.js',
+    'frontend/js/injected/playback/hdrHls.js',
     'frontend/js/injected/subtitles/scriptPatches.js',
     'frontend/js/injected/subtitles/assWarmup.js',
     'frontend/js/injected/subtitles/runtime.js',
@@ -1406,7 +1408,7 @@ function loadInjectedModules(moduleFileName) {
         throw new Error('No injected module matching ' + moduleFileName + ' in BUNDLE_FILES');
     }
 
-    const window = {};
+    const window = { URL: URL };
     const context = { window: window };
     for (const relativePath of BUNDLE_FILES.slice(0, index + 1)) {
         const filePath = path.join(root, relativePath);

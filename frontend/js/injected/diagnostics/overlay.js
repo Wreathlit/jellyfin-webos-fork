@@ -354,7 +354,8 @@
         overlay.textContent = [
             'webOS diagnostics',
             'state=' + snapshot.playbackState + ' range=' + snapshot.playbackDynamicRange + ' video=' + snapshot.playbackVideoDelivery + '(' + (snapshot.playbackVideoDeliveryReason || '-') + ')' + ' dim=' + (hdrDimClassActive ? 'on' : 'off') + '/' + (snapshot.hdrDimDecision ? 'allow' : 'block') + '@' + snapshot.hdrDimBrightnessFormatted + ' rAF=' + rafFps + ' rVFC=' + (rVfcSupported ? videoFrameFps : 'n/a') + ' delta=' + (rVfcSupported ? videoFrameDelta + 'ms' : 'n/a'),
-            'HDR via=' + (snapshot.playbackDynamicRangeReason || '-') + ' ms=' + formatHdrDetectionHint(snapshot.hdrMediaSessionLastHint) + ' pi=' + formatHdrDetectionHint(snapshot.hdrPlaybackInfoLastHint) + '/' + snapshot.hdrPlaybackInfoCount + ' pend=' + (snapshot.pendingPlaybackInfoHint ? formatHdrDetectionHint(snapshot.pendingPlaybackInfoHint) : '-') + ' im=' + formatHdrDetectionHint(snapshot.hdrItemMetadataLastHint) + ' ui=' + formatHdrDetectionHint(snapshot.hdrPlaybackUiLastHint),
+            'HDR via=' + (snapshot.playbackDynamicRangeReason || '-') + ' ms=' + formatHdrDetectionHint(snapshot.hdrMediaSessionLastHint) + ' pi=' + formatHdrDetectionHint(snapshot.hdrPlaybackInfoLastHint) + '/' + snapshot.hdrPlaybackInfoCount + ' pend=' + (snapshot.pendingPlaybackInfoHint ? formatHdrDetectionHint(snapshot.pendingPlaybackInfoHint) : '-') + ' im=' + formatHdrDetectionHint(snapshot.hdrItemMetadataLastHint) + ' ui=' + formatHdrDetectionHint(snapshot.hdrPlaybackUiLastHint)
+                + ' hls=' + snapshot.hdrHlsStatus,
             'long=' + formatLongTaskInfo(now) + ' video=' + dimensions + ' t=' + currentTime + ' drop=' + formatNumber(dropped) + '/' + formatNumber(total),
             'ASS canvas=' + getAssCanvasInfo() + ' worker=' + formatAssWorkerInfo(subtitles),
             'ASS script ' + subtitles.assScriptLastPatchInfo,

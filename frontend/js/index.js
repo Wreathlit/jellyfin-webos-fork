@@ -361,6 +361,7 @@ function getEffectiveFeatureOverrides() {
 // coerced to booleans, so a compromised page cannot inject arbitrary state.
 function sanitizeFeatureOverrides(data) {
     var allowed = [
+        'preferHdrHlsEnabled',
         'playbackDiagnosticsEnabled',
         'disableAssRenderAhead',
         'assTimeSyncFixEnabled',
@@ -747,6 +748,8 @@ var injectedScriptUrls = [
     'js/injected/playback/profilePatches.js',
     'js/injected/playback/hdrDecisions.js',
     'js/injected/playback/playbackInfoPatches.js',
+    'js/injected/playback/hdrHlsPlaylist.js',
+    'js/injected/playback/hdrHls.js',
     'js/injected/subtitles/scriptPatches.js',
     'js/injected/subtitles/assWarmup.js',
     'js/injected/subtitles/runtime.js',

@@ -1,6 +1,7 @@
 # Playback diagnostics and LG G6 tests
 
 [Playback settings](../README.md#playback-settings) ·
+[HDR HLS at 120 Mbps](#lg-g6-hdr-hls-test) ·
 [G6 regression results](#lg-g6-regression-test) ·
 [PGS startup](#lg-g6-pgs-startup-test) ·
 [PGS followed by ASS](#lg-g6-playback-order-test) ·
@@ -16,7 +17,7 @@ Redact item IDs, file paths and server error text before sharing a photo.
 
 | Symptom | What to check |
 | --- | --- |
-| Unexpected video transcode | Read `why=` for the server's reasons and `vid=` for codec, profile, bit depth and level. A higher bitrate cannot fix an unsupported codec or profile. |
+| Unexpected video transcode | Read `why=` for the server's reasons and `vid=` for codec, profile, bit depth and level. For HDR with incompatible audio, [check HLS selection](#hdr-hls-selection). |
 | High-bitrate file buffers | Try a lower fixed quality. For `RemoteClientBitrateLimit` on a local TV, check how Jellyfin classifies the TV's network. |
 | HDR UI stays bright | Compare `range=` with `video=` and `dim=`. Dimming needs HDR/DV and direct or copied video. An HDR source can still be transcoded. |
 | Subtitles appear twice | Check `burn=` and the server's video path. `on/fixed` means the client corrected a duplicate delivery declaration. `on/skip` means the flag was present but no rewrite was made. |
@@ -29,6 +30,30 @@ Redact item IDs, file paths and server error text before sharing a photo.
 when available. `drop` shows dropped and total video frames, and `long`
 summarizes long tasks. None of these directly counts subtitle draws.
 The draw timings below came from instrumented playback.
+
+## HDR HLS selection
+
+For a repeatable comparison, start the same 4K HEVC HDR10 title twice with
+the same DTS track, subtitles and 120 Mbps quality. Turn **Prefer HDR video
+copy over HLS** off for one run. Restart playback after changing it.
+Check `video=` once the session updates. Both runs may report
+`why=AudioCodecNotSupported`. Check the TV's HDR indicator or picture mode
+separately. The [G6 test](#lg-g6-hdr-hls-test) shows how to confirm video
+copy when the server still reports transcoding.
+
+On Jellyfin Web 12.4 the native player can receive several variants at the
+same bandwidth. The preference applies when the server offers exactly one
+compatible HEVC Main 10 PQ option alongside forced SDR encodes. It preserves
+the requested quality and requires subtitles to be off or delivered separately
+to the client. The overlay reports the selection step in `hls=`.
+
+| Value | Meaning |
+| --- | --- |
+| `ready` / `miss` | The player patch matched / the expected native call did not match. |
+| `off` / `pass` | The setting is disabled / this request keeps the original URL. |
+| `checking` / `selected` | Reading the master / handed the HDR variant to the player. Check the session for the actual video result. |
+| `master` / `timeout` | The master was unavailable, ambiguous or unsuitable, or its lookup exceeded 2.5 seconds. The native player gets the original URL. |
+| `retry` | The preferred variant failed to start or took over 20 seconds. The native player retries the original URL once. |
 
 ## Read the subtitle fields
 
@@ -141,6 +166,32 @@ Exiting cancelled the request before response headers arrived. This alone
 cannot distinguish extraction time from server queuing or network delay.
 This run did not cover cold BDMV extraction, changing Auto quality or
 cancelling a server connection.
+
+## LG G6 HDR HLS test
+
+On 2026-12-27, both titles that previously triggered video transcoding
+played in **4K HDR10 with video copy at the existing 120 Mbps setting**.
+The LG OLED65G6 ran client 1.2.2 (IPK SHA-256 prefix `34a6bb8b6ba9`) with
+Jellyfin 12.4. The app stayed open between titles. Each playback request
+allocated 119.36 Mbps to video and 0.64 Mbps to audio.
+
+| Source video bitrate | DTS 5.1 track | Subtitle track | Playback positions checked in `/Sessions` |
+| ---: | ---: | --- | --- |
+| 45.16 Mbps | 2 | ASS 0 | 48 and 53 s |
+| 65.89 Mbps | 1 | PGS 20 | 16.5, 38.6, 43.4 and 258.8 s |
+
+Both runs showed `hls=selected` and the native player loaded `main.m3u8`.
+The TV entered HDR mode on both titles. The overlay showed
+`video=directstream`, `range=hdr` and 30% UI brightness. The matching
+sessions reported `PlayMethod=Transcode` and `AudioCodecNotSupported`.
+In each case `IsVideoDirect=true` and `IsAudioDirect=false` confirmed
+that Jellyfin copied the 3840×2160 HEVC video and converted DTS to AAC.
+
+On the second title the worker indexed 3,978 PGS entries in 7.319 s.
+The first nonempty cue arrived 47.403 s after renderer creation, including
+the wait for subtitle content. Subtitles displayed correctly on the TV.
+Server cache state was uncontrolled. The preference was on for both runs,
+so they do not isolate the cause of the earlier SDR transcodes.
 
 ## LG G6 PGS startup test
 

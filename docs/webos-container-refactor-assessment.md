@@ -41,6 +41,7 @@ The [injected modules](../frontend/js/injected/) register with
 | Remote input and navigation | [First click](../frontend/js/injected/ui/pointerFirstClick.js), [header position](../frontend/js/injected/ui/headerPin.js), Pause compatibility in `webOS.js` |
 | Bitrate and capabilities | [Quality menu](../frontend/js/injected/ui/qualityMenu.js), [device profiles](../frontend/js/injected/playback/profilePatches.js) |
 | Delivery and burn-in | [HDR and video decisions](../frontend/js/injected/playback/hdrDecisions.js), [PlaybackInfo transforms](../frontend/js/injected/playback/playbackInfoPatches.js) |
+| Native HDR HLS playback | [Player hook and fallback](../frontend/js/injected/playback/hdrHls.js), [variant selection](../frontend/js/injected/playback/hdrHlsPlaylist.js) |
 | Subtitle rendering | [Script transforms and ASS clock](../frontend/js/injected/subtitles/scriptPatches.js), [worker and renderer hooks](../frontend/js/injected/subtitles/runtime.js), [ASS warmup](../frontend/js/injected/subtitles/assWarmup.js) |
 | TV measurements | [Diagnostics overlay](../frontend/js/injected/diagnostics/overlay.js) reads snapshots from `webOS.js` and the subtitle runtime. |
 
@@ -58,8 +59,16 @@ conversion only if the codec remains eligible for Direct Play. It removes
 known problematic DVD/MPEG claims. Forcing H.264 High 10 on the tested TV
 caused a decoder failure and a second playback request. The optional PCM
 setting adds `pcm_s16le`, `pcm_s24le`, `pcm_bluray` and `pcm_dvd` only to
-existing video Direct Play audio lists. HLS transcode outputs keep their
-normal fallback.
+existing video Direct Play audio lists. The PCM setting leaves HLS output
+profiles unchanged.
+
+**HDR HLS.** When only audio is incompatible and the same-bandwidth variants
+offer a single [eligible HDR stream](playback-diagnostics.md#hdr-hls-selection),
+the Jellyfin Web 12.4 native player hook passes its URL to the video
+element while keeping the master URL in the player. It preserves
+the resume time and bitrate budget. If the variant fails to start, the
+player retries the master once. Exiting or switching sources cancels
+pending work. See the [G6 results at 120 Mbps](playback-diagnostics.md#lg-g6-hdr-hls-test).
 
 **Burn-in.** The native `subtitleburnin` mode limits which External
 profiles the fork offers. `all` and `allcomplexformats` exclude both ASS/SSA

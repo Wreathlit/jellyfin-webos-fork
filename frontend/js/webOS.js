@@ -33,6 +33,7 @@
     var webOSMediaStreams = webOSPatchRuntime.get('core.mediaStreams');
     var webOSProfilePatches = webOSPatchRuntime.get('playback.profilePatches');
     var webOSHdrDecisions = webOSPatchRuntime.get('playback.hdrDecisions');
+    var webOSHdrHls = webOSPatchRuntime.get('playback.hdrHls');
     var webOSPlaybackInfoPatches = webOSPatchRuntime.get('playback.playbackInfoPatches');
     var webOSSubtitleRuntime = webOSPatchRuntime.get('subtitles.runtime');
     var webOSPointerFirstClick = webOSPatchRuntime.get('ui.pointerFirstClick');
@@ -96,6 +97,7 @@
     var pgsForceMainThread = webOSFeatureRegistry.getInitialBooleanValue('pgsForceMainThread', featureOverrides);
     var pgsPatchObjectReuse = webOSFeatureRegistry.getInitialBooleanValue('pgsPatchObjectReuse', featureOverrides);
     var lpcmAudioCopyEnabled = webOSFeatureRegistry.getInitialBooleanValue('lpcmAudioCopyEnabled', featureOverrides);
+    var preferHdrHlsEnabled = webOSFeatureRegistry.getInitialBooleanValue('preferHdrHlsEnabled', featureOverrides);
     var hdrUiDimBrightness = HDR_UI_DIM_DEFAULT_BRIGHTNESS;
     var hdrSubtitleOpacity = HDR_SUBTITLE_DEFAULT_OPACITY;
     var HDR_UI_DIM_CLASS = 'webos-hdr-ui-dim';
@@ -328,6 +330,7 @@
             schedulePlaybackStartFallbackChecks('playback-start-fallback');
         }
         if (nextState !== PlaybackState.PLAYING) {
+            webOSHdrHls.reset();
             playback.request = null;
             latestSubtitleRequest = null;
             // Keep an already resolved next episode for a matching session
@@ -361,6 +364,7 @@
             playbackState: playbackState,
             playbackDynamicRange: playbackDynamicRange,
             playbackDynamicRangeReason: playbackDynamicRangeReason,
+            hdrHlsStatus: webOSHdrHls.status(),
             playbackVideoDelivery: playbackVideoDelivery,
             playbackVideoDeliveryReason: playbackVideoDeliveryReason,
             hdrDimClassName: HDR_UI_DIM_CLASS,
@@ -637,6 +641,12 @@
     // three parallel enumerations, each of which failed silently and
     // differently when it was the one forgotten.
     var BOOLEAN_FEATURE_ACCESSORS = {
+        preferHdrHlsEnabled: {
+            get: function () { return preferHdrHlsEnabled; },
+            set: function (value) { preferHdrHlsEnabled = value; },
+            checkboxClass: 'chkWebOSPreferHdrHls',
+            debugLabel: 'HDR video copy over HLS'
+        },
         playbackDiagnosticsEnabled: {
             get: function () { return playbackDiagnosticsEnabled; },
             set: function (value) { playbackDiagnosticsEnabled = value; },
@@ -2894,8 +2904,12 @@
         }],
         ['playback-diagnostics-settings', loadPersistedPlaybackDiagnosticsSettings],
         ['hdr-settings', loadPersistedHdrSettings],
+        ['hdr-hls', function () {
+            webOSHdrHls.init(function () { return preferHdrHlsEnabled; });
+        }],
         ['subtitle-runtime-init', function () {
             webOSSubtitleRuntime.init({
+                patchNativePlayer: webOSHdrHls.patchPlayer,
                 getDisableAssRenderAhead: function () { return disableAssRenderAhead; },
                 getAssTimeSyncFixEnabled: function () { return assTimeSyncFixEnabled; },
                 getPgsForceMainThread: function () { return pgsForceMainThread; },

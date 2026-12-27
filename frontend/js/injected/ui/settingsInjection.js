@@ -41,6 +41,7 @@
     };
 
     var CHECKBOX_GROUP_SPECS = [
+        { key: 'hdr', className: 'webos-settings-group-hdr', title: 'webOS HDR' },
         { key: 'audio', className: 'webos-settings-group-audio', title: 'webOS audio' },
         { key: 'ass', className: 'webos-settings-group-ass', title: 'webOS ASS subtitles' },
         { key: 'pgs', className: 'webos-settings-group-pgs', title: 'webOS PGS subtitles', legacyPgsOnly: true },
@@ -335,7 +336,6 @@
             return false;
         }
 
-        var hdrGroup = ensureSettingsGroup(settingsRoot, 'webos-settings-group-hdr', 'webOS HDR UI');
         var showLegacyPgsFeatures = deps.shouldShowLegacyPgsFeatures();
         if (!showLegacyPgsFeatures) {
             removeLegacyPgsGroup();
@@ -368,7 +368,7 @@
             if (!sliderContainer) {
                 sliderContainer = createHdrSliderControlContainer(sliderSpec);
             }
-            appendControlToGroup(hdrGroup, sliderContainer);
+            appendControlToGroup(checkboxGroups.hdr, sliderContainer);
             initializeHdrSlider(sliderContainer, sliderSpec);
         }
 
