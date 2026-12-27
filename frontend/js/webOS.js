@@ -155,27 +155,19 @@
             clearHdrUiInfoFallbackScanTimer();
         }
     });
-    var currentMediaSessionItemId = null;
-    var currentPlaybackMediaSourceId = null;
+    // Keep just the active request and a possible next title/version. Request
+    // identity invalidates late callbacks even when the same URL plays twice.
+    var playback = { itemId: null, sourceId: null, request: null, prefetch: null };
     var mediaItemDynamicRangeCache = {};
     var MEDIA_DYNAMIC_RANGE_CACHE_LIMIT = 64;
     var mediaItemDynamicRangeInFlight = {};
-    var playbackInfoDynamicRangeHints = {};
-    var playbackInfoVideoDeliveryHints = {};
     var playbackInfoInterceptionInitialized = false;
-    var playbackInfoPlaybackEpoch = 0;
-    var playbackInfoRequestSequence = 0;
-    var latestPlaybackInfoRequestSequence = 0;
-    var latestPlaybackInfoRequestItemId = null;
-    // '<itemId>|<mediaSourceId>' cache key written by the most recent
-    // PlaybackInfo response, with the playback epoch it belonged to.
-    var latestPlaybackInfoCacheKey = null;
-    var latestPlaybackInfoCacheEpoch = -1;
-    var pendingPlaybackInfoDynamicRange = null;
     var playbackSessionProbeFetch = null;
     var latestPlaybackSessionProbe = null;
     var playbackSessionProbeTimers = [];
     var playbackSessionProbeGeneration = 0;
+    var issuedSessionRead = 0;
+    var appliedSessionRead = 0;
     var playbackStartFallbackTimers = [];
     var playbackStartFallbackGeneration = 0;
     var pgsSubtitleDeliveryDiagnostic = 'none';
@@ -326,13 +318,22 @@
         if (nextState === PlaybackState.PLAYING && previousState !== PlaybackState.PLAYING) {
             startPlaybackStartMaxBitrateForce('playback-start');
             armHdrUiInfoCorrectionWindow('playback-start');
-            if (!applyPendingPlaybackInfoDynamicRange('playback-start-pending')) {
-                applyPendingPlaybackInfoHint();
+            if (previousState === PlaybackState.EXITING && playback.request && playback.request.itemId) {
+                // A fresh request in the exit grace period may be a replay of
+                // the same source with a different video delivery method.
+                resetPlaybackVideoDelivery('quick-restart');
+                setPlaybackDynamicRange('unknown', 'quick-restart');
+                setCurrentPlaybackItemId(playback.request.itemId, playback.request.sourceId, 'quick-restart');
             }
+            applyPendingPlaybackInfo();
             schedulePlaybackStartFallbackChecks('playback-start-fallback');
-            schedulePlaybackSessionProbes();
         }
         if (nextState !== PlaybackState.PLAYING) {
+            playback.request = null;
+            // Keep an already resolved next episode for a matching session
+            // announcement. In-flight responses belong to the old playback.
+            if (playback.prefetch && !playback.prefetch.pending) playback.prefetch = null;
+            mediaItemDynamicRangeInFlight = {};
             clearPlaybackStartFallbackTimers();
             clearPlaybackSessionProbeTimers(true);
             clearPlaybackStartMaxBitrateForce('playback-state-change');
@@ -343,19 +344,12 @@
         }
         if (nextState === PlaybackState.IDLE) {
             lastPlaybackInfoMaxBitrateItemId = null;
-            playbackInfoPlaybackEpoch++;
-            latestPlaybackInfoRequestSequence = playbackInfoRequestSequence;
-            latestPlaybackInfoRequestItemId = null;
-            pendingPlaybackInfoDynamicRange = null;
             pgsSubtitleDeliveryDiagnostic = 'none';
             pgsSubtitleFetchDiagnostic = 'none';
             playbackTranscodeReasonsDiagnostic = 'none';
             playbackVideoStreamDiagnostic = 'none';
             subtitleBurnInFixDiagnostic = 'none';
             webOSSubtitleRuntime.resetTimingState('playback-idle');
-        }
-
-        if (nextState === PlaybackState.IDLE) {
             setCurrentPlaybackItemId(null, null);
             resetPlaybackVideoDelivery('playback-idle');
             setPlaybackDynamicRange('unknown', 'playback-idle');
@@ -377,7 +371,7 @@
             hdrMediaSessionLastHint: hdrDetectionMediaSessionLastHint,
             hdrPlaybackInfoLastHint: hdrDetectionPlaybackInfoLastHint,
             hdrPlaybackInfoCount: hdrDetectionPlaybackInfoCount,
-            pendingPlaybackInfoHint: pendingPlaybackInfoDynamicRange ? pendingPlaybackInfoDynamicRange.hint : null,
+            pendingPlaybackInfoHint: playback.request && playback.request.pending ? playback.request.pending.hint : null,
             hdrItemMetadataLastHint: hdrDetectionItemMetadataLastHint,
             hdrPlaybackUiLastHint: hdrDetectionPlaybackUiLastHint,
             pgsSubtitleDeliveryDiagnostic: pgsSubtitleDeliveryDiagnostic,
@@ -799,22 +793,8 @@
             return;
         }
 
-        var itemId = currentMediaSessionItemId || latestPlaybackInfoRequestItemId;
-        var mediaSourceId = currentPlaybackMediaSourceId;
-        if (itemId && playbackVideoDelivery === 'unknown') {
-            var cachedVideoDelivery = getCachedPlaybackInfoVideoDeliveryHint(itemId, mediaSourceId);
-            if (cachedVideoDelivery !== 'unknown') {
-                setPlaybackVideoDelivery(cachedVideoDelivery, reason + '-playbackinfo-cache');
-            }
-        }
-
-        if (itemId && playbackDynamicRange === 'unknown') {
-            var cachedHint = getCachedPlaybackInfoDynamicRangeHint(itemId, mediaSourceId);
-            if (cachedHint !== 'unknown') {
-                setPlaybackDynamicRange(cachedHint, reason + '-playbackinfo-cache');
-            }
-        }
-
+        var itemId = activePlaybackItemId();
+        var mediaSourceId = playback.sourceId;
         if (itemId) {
             var requestedItemId = itemId.toString();
             fetchDynamicRangeHintForItemId(requestedItemId, mediaSourceId).then(function (itemHint) {
@@ -822,8 +802,8 @@
                     return;
                 }
 
-                var activeItemId = currentMediaSessionItemId || latestPlaybackInfoRequestItemId;
-                if (!activeItemId || activeItemId.toString() !== requestedItemId) {
+                var activeItemId = activePlaybackItemId();
+                if (!activeItemId || activeItemId.toString() !== requestedItemId || playback.sourceId !== mediaSourceId) {
                     return;
                 }
 
@@ -1078,55 +1058,6 @@
         return itemId.toString() + '|' + (mediaSourceId ? mediaSourceId.toString() : '');
     }
 
-    function cachePlaybackInfoDynamicRangeHint(itemId, mediaSourceId, hint) {
-        if (!itemId || (hint !== 'hdr' && hint !== 'sdr')) {
-            return;
-        }
-
-        // Bound the cache so a long-running session that browses many items cannot grow it
-        // without limit (mirrors mediaItemDynamicRangeCache).
-        if (Object.keys(playbackInfoDynamicRangeHints).length >= MEDIA_DYNAMIC_RANGE_CACHE_LIMIT) {
-            playbackInfoDynamicRangeHints = {};
-        }
-        playbackInfoDynamicRangeHints[getDynamicRangeCacheKey(itemId, mediaSourceId)] = hint;
-    }
-
-    function cachePlaybackInfoVideoDeliveryHint(itemId, mediaSourceId, videoDelivery) {
-        var normalizedVideoDelivery = webOSHdrDecisions.normalizePlaybackVideoDelivery(videoDelivery);
-        if (!itemId || normalizedVideoDelivery === 'unknown') {
-            return;
-        }
-
-        // Bound the cache so a long-running session that browses many items cannot grow it
-        // without limit (mirrors mediaItemDynamicRangeCache).
-        if (Object.keys(playbackInfoVideoDeliveryHints).length >= MEDIA_DYNAMIC_RANGE_CACHE_LIMIT) {
-            playbackInfoVideoDeliveryHints = {};
-        }
-        playbackInfoVideoDeliveryHints[getDynamicRangeCacheKey(itemId, mediaSourceId)] = normalizedVideoDelivery;
-    }
-
-    function getCachedPlaybackInfoDynamicRangeHint(itemId, mediaSourceId) {
-        if (!itemId) {
-            return 'unknown';
-        }
-
-        return playbackInfoDynamicRangeHints[getDynamicRangeCacheKey(itemId, mediaSourceId)] || 'unknown';
-    }
-
-    function getCachedPlaybackInfoVideoDeliveryHint(itemId, mediaSourceId) {
-        if (!itemId) {
-            return 'unknown';
-        }
-
-        var cacheKey = getDynamicRangeCacheKey(itemId, mediaSourceId);
-        var exactHint = playbackInfoVideoDeliveryHints[cacheKey];
-        if (exactHint) {
-            return exactHint;
-        }
-
-        return 'unknown';
-    }
-
     function fetchDynamicRangeHintForItemId(itemId, mediaSourceId) {
         if (!itemId) {
             return resolvedDynamicRangeHint('unknown');
@@ -1177,7 +1108,9 @@
             return resolvedDynamicRangeHint('unknown');
         }
 
-        mediaItemDynamicRangeInFlight[cacheKey] = request.then(function (item) {
+        var inFlight = mediaItemDynamicRangeInFlight;
+        inFlight[cacheKey] = request.then(function (item) {
+            if (inFlight !== mediaItemDynamicRangeInFlight) return 'unknown';
             var hint = webOSHdrDecisions.getDynamicRangeHintFromItem(item, normalizedMediaSourceId);
             // Bound the cache so a long-running session that browses many items
             // cannot grow it without limit.
@@ -1190,35 +1123,40 @@
             debugLog('Unable to fetch item metadata for dynamic range detection:', error);
             return 'unknown';
         }).then(function (hint) {
-            delete mediaItemDynamicRangeInFlight[cacheKey];
+            delete inFlight[cacheKey];
             return hint;
         });
 
-        return mediaItemDynamicRangeInFlight[cacheKey];
+        return inFlight[cacheKey];
     }
 
-    function setCurrentPlaybackItemId(itemId, mediaSourceId, reason) {
-        var normalizedItemId = itemId ? itemId.toString() : null;
-        var normalizedMediaSourceId = mediaSourceId ? mediaSourceId.toString() : null;
+    function matchesPlayback(request, itemId, sourceId) {
+        return !!request && (!itemId || !request.itemId || request.itemId === itemId)
+            && (!sourceId || !request.sourceId || request.sourceId === sourceId);
+    }
 
-        if (currentMediaSessionItemId === normalizedItemId && currentPlaybackMediaSourceId === normalizedMediaSourceId) {
-            return;
+    function setCurrentPlaybackItemId(itemId, sourceId, reason) {
+        var itemChanged = playback.itemId !== itemId;
+        // A sparse update can omit the source without switching versions.
+        if (!itemChanged && (!sourceId || playback.sourceId === sourceId)) return;
+
+        var switching = !!playback.itemId && (itemChanged || !!playback.sourceId);
+        playback.itemId = itemId;
+        playback.sourceId = sourceId;
+        if (!itemId) return;
+        if (!matchesPlayback(playback.request, itemId, sourceId)) {
+            playback.request = matchesPlayback(playback.prefetch, itemId, sourceId) ? playback.prefetch : null;
+            playback.prefetch = null;
         }
-
-        var itemChanged = currentMediaSessionItemId !== normalizedItemId;
-        currentMediaSessionItemId = normalizedItemId;
-        currentPlaybackMediaSourceId = normalizedMediaSourceId;
-        if (normalizedItemId && itemChanged) {
-            // Only reset the detected range and re-arm the correction window
-            // when the item itself changed. A bare mediaSourceId change (same
-            // item, different stream metadata) should not wipe an
-            // already-detected HDR signal — that would invite the PlaybackInfo
-            // cache key to mismatch on the followup lookup and strand the
-            // range at 'unknown', and re-arming the window would also reset
-            // hdrUiInfoCorrectedHdrUntil and let later SDR overwrite HDR.
-            setPlaybackDynamicRange('unknown', reason || 'item-changed');
-            resetPlaybackVideoDelivery(reason || 'item-changed');
-            armHdrUiInfoCorrectionWindow(reason || 'item-changed');
+        if (switching) {
+            mediaItemDynamicRangeInFlight = {};
+            clearPlaybackSessionProbeTimers(true);
+            if (playbackState === PlaybackState.PLAYING) schedulePlaybackStartFallbackChecks(reason);
+        }
+        if (itemChanged || switching) {
+            setPlaybackDynamicRange('unknown', reason);
+            resetPlaybackVideoDelivery(reason);
+            armHdrUiInfoCorrectionWindow(reason);
         }
     }
 
@@ -1300,13 +1238,15 @@
 
     function clearPlaybackSessionProbeTimers(clearProbe) {
         playbackSessionProbeGeneration++;
+        stopPlaybackSessionTimers();
+        if (clearProbe) latestPlaybackSessionProbe = null;
+    }
+
+    function stopPlaybackSessionTimers() {
         for (var i = 0; i < playbackSessionProbeTimers.length; i++) {
             clearTimeout(playbackSessionProbeTimers[i]);
         }
         playbackSessionProbeTimers = [];
-        if (clearProbe) {
-            latestPlaybackSessionProbe = null;
-        }
     }
 
     function getSessionObjectValue(value, names) {
@@ -1329,10 +1269,10 @@
 
         var expectedItemId = probe && probe.itemId
             ? probe.itemId.toString()
-            : (currentMediaSessionItemId || latestPlaybackInfoRequestItemId);
+            : (activePlaybackItemId());
         var expectedMediaSourceId = probe && probe.mediaSourceId
             ? probe.mediaSourceId.toString()
-            : currentPlaybackMediaSourceId;
+            : playback.sourceId;
         var expectedDeviceId = probe && probe.deviceId
             ? probe.deviceId.toString()
             : getPlaybackSessionDeviceId(null);
@@ -1385,13 +1325,22 @@
         return best;
     }
 
-    function applyPlaybackSessionsPayload(payload, probe, reason) {
-        if (playbackState !== PlaybackState.PLAYING) {
+    function beginSessionRead() {
+        return { generation: playbackSessionProbeGeneration, order: ++issuedSessionRead };
+    }
+
+    function isCurrentSessionRead(read) {
+        return read && playbackState === PlaybackState.PLAYING
+            && read.generation === playbackSessionProbeGeneration && read.order > appliedSessionRead;
+    }
+
+    function applyPlaybackSessionsPayload(payload, probe, reason, read) {
+        if (!isCurrentSessionRead(read)) {
             return false;
         }
 
         var expectedItemId = probe && probe.itemId ? probe.itemId.toString() : null;
-        var activeItemId = currentMediaSessionItemId || latestPlaybackInfoRequestItemId;
+        var activeItemId = activePlaybackItemId();
         if (expectedItemId && activeItemId && expectedItemId !== activeItemId.toString()) {
             return false;
         }
@@ -1401,12 +1350,7 @@
         if (delivery === 'unknown') {
             return false;
         }
-
-        var itemId = expectedItemId || (activeItemId ? activeItemId.toString() : null);
-        var mediaSourceId = probe && probe.mediaSourceId
-            ? probe.mediaSourceId
-            : currentPlaybackMediaSourceId;
-        cachePlaybackInfoVideoDeliveryHint(itemId, mediaSourceId, delivery);
+        appliedSessionRead = read.order;
 
         var transcodingInfo = session && (session.TranscodingInfo || session.transcodingInfo);
         var hasVideoDirect = !!(transcodingInfo
@@ -1417,7 +1361,8 @@
         var settled = hasVideoDirect || delivery === 'directplay' || delivery === 'directstream';
         setPlaybackVideoDelivery(delivery, (reason || 'sessions') + (hasVideoDirect ? '-is-video-direct' : '-play-method'), settled);
         if (settled) {
-            clearPlaybackSessionProbeTimers(false);
+            // A newer request already in flight may still correct this verdict.
+            stopPlaybackSessionTimers();
         }
         return true;
     }
@@ -1436,12 +1381,13 @@
             return fetchResult;
         }
 
+        var read = beginSessionRead();
         return fetchResult.then(function (response) {
             try {
-                if (response && typeof response.clone === 'function' && isSuccessfulResponseStatus(response)) {
+                if (isCurrentSessionRead(read) && response && typeof response.clone === 'function' && isSuccessfulResponseStatus(response)) {
                     response.clone().json().then(function (payload) {
                         try {
-                            applyPlaybackSessionsPayload(payload, probe, reason || 'sessions-fetch');
+                            applyPlaybackSessionsPayload(payload, probe, reason || 'sessions-fetch', read);
                         } catch (error) {
                             debugLog('Failed to apply Sessions payload:', error);
                         }
@@ -1476,22 +1422,20 @@
         if (!probe
             || generation !== playbackSessionProbeGeneration
             || playbackState !== PlaybackState.PLAYING
-            || latestPlaybackSessionProbe !== probe
-            || probe.sequence !== latestPlaybackInfoRequestSequence) {
+            || latestPlaybackSessionProbe !== probe) {
             return;
         }
 
         var apiClient = window.ApiClient;
         if (apiClient && typeof apiClient.getSessions === 'function') {
             try {
+                var read = beginSessionRead();
                 var sessionsRequest = apiClient.getSessions({ deviceId: probe.deviceId });
                 if (sessionsRequest && typeof sessionsRequest.then === 'function') {
                     sessionsRequest.then(function (payload) {
-                        if (generation === playbackSessionProbeGeneration) {
-                            applyPlaybackSessionsPayload(payload, probe, 'sessions-api-client');
-                        }
+                        applyPlaybackSessionsPayload(payload, probe, 'sessions-api-client', read);
                     }, function () {
-                        if (generation === playbackSessionProbeGeneration) {
+                        if (isCurrentSessionRead(read)) {
                             runPlaybackSessionFetchProbe(probe);
                         }
                     });
@@ -1509,8 +1453,7 @@
         clearPlaybackSessionProbeTimers(false);
         if (playbackState !== PlaybackState.PLAYING
             || !latestPlaybackSessionProbe
-            || !latestPlaybackSessionProbe.requiresRuntimeVerdict
-            || latestPlaybackSessionProbe.sequence !== latestPlaybackInfoRequestSequence) {
+            || !latestPlaybackSessionProbe.requiresRuntimeVerdict) {
             return;
         }
 
@@ -1526,21 +1469,12 @@
         }
     }
 
-    function rememberPlaybackSessionProbe(itemId, mediaSourceId, mediaSource, videoDelivery, context) {
-        if (!context || context.epoch !== playbackInfoPlaybackEpoch) {
-            return;
-        }
-        if (context.sequence && context.sequence !== latestPlaybackInfoRequestSequence) {
-            return;
-        }
-
-        var transcodingUrl = mediaSource && (mediaSource.TranscodingUrl || mediaSource.transcodingUrl);
-        var deviceId = getPlaybackSessionDeviceId(transcodingUrl);
+    function rememberPlaybackSessionProbe(context, info) {
+        var deviceId = getPlaybackSessionDeviceId(info.transcodingUrl);
+        var videoDelivery = info.delivery;
         latestPlaybackSessionProbe = {
-            epoch: context.epoch,
-            sequence: context.sequence,
-            itemId: itemId ? itemId.toString() : null,
-            mediaSourceId: mediaSourceId ? mediaSourceId.toString() : null,
+            itemId: playback.itemId,
+            mediaSourceId: playback.sourceId,
             deviceId: deviceId,
             url: buildPlaybackSessionsUrl(context.url, deviceId),
             fetchInit: context.sessionFetchInit || { method: 'GET' },
@@ -1552,9 +1486,7 @@
                 || (playbackVideoDeliveryAuthoritative && playbackVideoDelivery !== videoDelivery)
         };
 
-        if (playbackState === PlaybackState.PLAYING) {
-            schedulePlaybackSessionProbes();
-        }
+        schedulePlaybackSessionProbes();
     }
 
     function hasStoredConcreteQualitySelection() {
@@ -1589,7 +1521,7 @@
         var playbackInfoItemId = webOSPlaybackInfoPatches.extractItemIdFromPlaybackInfoUrl(url);
         if (!shouldForcePlaybackStartMaxBitrate()
             && playbackInfoItemId
-            && playbackInfoItemId !== currentMediaSessionItemId
+            && playbackInfoItemId !== playback.itemId
             && playbackInfoItemId !== lastPlaybackInfoMaxBitrateItemId) {
             // Record only when the re-arm fires: a speculative PlaybackInfo for
             // the next item (prefetch) must not mark that item as already
@@ -1635,128 +1567,49 @@
     }
 
     function createPlaybackInfoRequestContext(url) {
-        playbackInfoRequestSequence++;
-        latestPlaybackInfoRequestSequence = playbackInfoRequestSequence;
-        latestPlaybackInfoRequestItemId = webOSPlaybackInfoPatches.extractItemIdFromPlaybackInfoUrl(url);
-        return {
-            epoch: playbackInfoPlaybackEpoch,
-            sequence: playbackInfoRequestSequence,
-            itemId: latestPlaybackInfoRequestItemId,
+        var request = {
+            itemId: webOSPlaybackInfoPatches.extractItemIdFromPlaybackInfoUrl(url),
+            sourceId: webOSPlaybackInfoPatches.getQueryParameterValue(url, 'MediaSourceId'),
             url: url,
-            sessionFetchInit: null
+            sessionFetchInit: null,
+            pending: null
         };
-    }
-
-    function shouldApplyPlaybackInfoResponse(itemId, mediaSourceId, context) {
-        var normalizedItemId = itemId ? itemId.toString() : null;
-        var normalizedMediaSourceId = mediaSourceId ? mediaSourceId.toString() : null;
-        var contextEpoch = context && typeof context.epoch === 'number' ? context.epoch : playbackInfoPlaybackEpoch;
-        var contextSequence = context && typeof context.sequence === 'number' ? context.sequence : 0;
-
-        if (contextEpoch !== playbackInfoPlaybackEpoch) {
-            return false;
-        }
-
-        if (playbackState !== PlaybackState.PLAYING) {
-            return false;
-        }
-
-        if (!normalizedItemId) {
-            return true;
-        }
-
-        if (currentMediaSessionItemId === normalizedItemId) {
-            if (currentPlaybackMediaSourceId
-                && normalizedMediaSourceId
-                && currentPlaybackMediaSourceId !== normalizedMediaSourceId) {
-                return false;
+        if (playbackState === PlaybackState.PLAYING && !matchesPlayback(request, playback.itemId, playback.sourceId)) {
+            // Requesting the next episode must not cancel the active HLS probe.
+            playback.prefetch = request;
+        } else {
+            // The picker can query two candidates before telling us which
+            // one it selected. Keep a completed alternative for that event.
+            if (playbackState !== PlaybackState.PLAYING && playback.request && playback.request.pending
+                && !matchesPlayback(playback.request, request.itemId, request.sourceId)) {
+                playback.prefetch = playback.request;
+            } else if (matchesPlayback(playback.prefetch, request.itemId, request.sourceId)) {
+                playback.prefetch = null;
             }
-
-            return true;
+            if (playbackState === PlaybackState.PLAYING && !request.sourceId) request.sourceId = playback.sourceId;
+            playback.request = request;
         }
-
-        if (currentMediaSessionItemId && currentMediaSessionItemId !== normalizedItemId) {
-            return false;
-        }
-
-        if (!currentMediaSessionItemId) {
-            // Accept the response without waiting for updateMediaSession when this
-            // is the most recent PlaybackInfo request. Some Jellyfin Web flows
-            // never call updateMediaSession, which would otherwise leave the
-            // PlaybackInfo-detected range stranded in the cache forever.
-            return !!(contextSequence && contextSequence === latestPlaybackInfoRequestSequence);
-        }
-
-        if (contextSequence
-            && contextSequence < latestPlaybackInfoRequestSequence
-            && latestPlaybackInfoRequestItemId
-            && latestPlaybackInfoRequestItemId !== normalizedItemId
-            && (!currentMediaSessionItemId || currentMediaSessionItemId !== normalizedItemId)) {
-            return false;
-        }
-
-        return true;
+        return request;
     }
 
-    function rememberPendingPlaybackInfoDynamicRange(itemId, mediaSourceId, hint, videoDelivery, context, reason) {
-        var normalizedVideoDelivery = webOSHdrDecisions.normalizePlaybackVideoDelivery(videoDelivery);
-        if (hint !== 'hdr' && hint !== 'sdr' && normalizedVideoDelivery === 'unknown') {
-            return;
-        }
-
-        var contextEpoch = context && typeof context.epoch === 'number' ? context.epoch : playbackInfoPlaybackEpoch;
-        var contextSequence = context && typeof context.sequence === 'number' ? context.sequence : 0;
-        if (contextEpoch !== playbackInfoPlaybackEpoch) {
-            return;
-        }
-
-        pendingPlaybackInfoDynamicRange = {
-            epoch: contextEpoch,
-            sequence: contextSequence,
-            itemId: itemId ? itemId.toString() : null,
-            mediaSourceId: mediaSourceId ? mediaSourceId.toString() : null,
-            hint: hint === 'hdr' || hint === 'sdr' ? hint : 'unknown',
-            videoDelivery: normalizedVideoDelivery,
-            reason: reason || 'playbackinfo-pending'
-        };
-        debugLog('Pending PlaybackInfo dynamic range stored:', pendingPlaybackInfoDynamicRange);
+    function activePlaybackItemId() {
+        return playback.itemId || (playback.request && playback.request.itemId);
     }
 
-    function applyPendingPlaybackInfoDynamicRange(reason) {
-        var pending = pendingPlaybackInfoDynamicRange;
-        if (!pending) {
-            return false;
-        }
-
-        if (pending.epoch !== playbackInfoPlaybackEpoch) {
-            pendingPlaybackInfoDynamicRange = null;
-            return false;
-        }
-
-        if (pending.sequence
-            && latestPlaybackInfoRequestSequence
-            && pending.sequence < latestPlaybackInfoRequestSequence
-            && latestPlaybackInfoRequestItemId
-            && latestPlaybackInfoRequestItemId !== pending.itemId) {
-            pendingPlaybackInfoDynamicRange = null;
-            return false;
-        }
-
-        if (currentMediaSessionItemId && pending.itemId && currentMediaSessionItemId !== pending.itemId) {
-            pendingPlaybackInfoDynamicRange = null;
-            return false;
-        }
-
-        pendingPlaybackInfoDynamicRange = null;
-        if (pending.itemId) {
-            setCurrentPlaybackItemId(pending.itemId, pending.mediaSourceId, 'item-changed-playbackinfo-pending');
-        }
-        setPlaybackVideoDelivery(pending.videoDelivery, reason || pending.reason);
-        if (pending.hint !== 'unknown') {
-            setPlaybackDynamicRange(pending.hint, reason || pending.reason);
-            return true;
-        }
-        return false;
+    function applyPendingPlaybackInfo() {
+        var request = playback.request;
+        if (playbackState !== PlaybackState.PLAYING || !request || !request.pending) return;
+        var info = request.pending;
+        request.pending = null;
+        if (request.itemId) setCurrentPlaybackItemId(request.itemId, request.sourceId, 'playbackinfo');
+        pgsSubtitleDeliveryDiagnostic = info.pgs;
+        playbackTranscodeReasonsDiagnostic = info.reasons;
+        playbackVideoStreamDiagnostic = info.video;
+        hdrDetectionPlaybackInfoLastHint = info.hint;
+        hdrDetectionPlaybackInfoCount++;
+        rememberPlaybackSessionProbe(request, info);
+        setPlaybackVideoDelivery(info.delivery, info.reason);
+        if (info.hint !== 'unknown') setPlaybackDynamicRange(info.hint, info.reason);
     }
 
     function isSubtitleMediaStream(stream) {
@@ -1791,88 +1644,6 @@
         }
 
         return null;
-    }
-
-    function applyPendingPlaybackInfoHint() {
-        // The PlaybackInfo response often arrives before playbackState reaches
-        // PLAYING (Jellyfin Web typically fetches PlaybackInfo, then calls
-        // enableFullscreen). The XHR/fetch hook caches the hint but
-        // shouldApplyPlaybackInfoResponse blocks the immediate apply on
-        // playbackState !== PLAYING, and updateMediaSession — the only other
-        // consumer of the cache — is not guaranteed to fire. So when we
-        // finally enter PLAYING, pull the cached hint for the latest known
-        // PlaybackInfo item ourselves.
-        if (playbackState !== PlaybackState.PLAYING) {
-            return;
-        }
-        if (playbackDynamicRange !== 'unknown') {
-            return;
-        }
-        if (!latestPlaybackInfoRequestItemId) {
-            return;
-        }
-
-        var prefix = latestPlaybackInfoRequestItemId.toString() + '|';
-        var pendingHint = 'unknown';
-        var pendingVideoDelivery = 'unknown';
-
-        // The cache is keyed '<itemId>|<mediaSourceId>' and survives across
-        // playbacks, so an item with several versions accumulates one entry per
-        // media source. Prefer the key the most recent PlaybackInfo response for
-        // this playback actually wrote: scanning by itemId prefix and preferring
-        // 'hdr' let another version's hint dim an SDR playback, and because that
-        // HDR then latches the correction window, the correct SDR arriving later
-        // from PlaybackInfo, the media session or item metadata was discarded.
-        var exactCacheKey = latestPlaybackInfoCacheKey
-            && latestPlaybackInfoCacheEpoch === playbackInfoPlaybackEpoch
-            && latestPlaybackInfoCacheKey.indexOf(prefix) === 0
-            ? latestPlaybackInfoCacheKey
-            : null;
-
-        if (exactCacheKey) {
-            pendingHint = playbackInfoDynamicRangeHints[exactCacheKey] || 'unknown';
-            pendingVideoDelivery = playbackInfoVideoDeliveryHints[exactCacheKey] || 'unknown';
-        } else {
-            // No response recorded for this playback: fall back to the item's
-            // cached sources, but only when they agree. A disagreement means we
-            // cannot tell which version is playing, and 'unknown' is the safe
-            // answer — it keeps the UI scan and the item-metadata fallback armed.
-            for (var key in playbackInfoDynamicRangeHints) {
-                if (!Object.prototype.hasOwnProperty.call(playbackInfoDynamicRangeHints, key)) {
-                    continue;
-                }
-                if (key.indexOf(prefix) !== 0) {
-                    continue;
-                }
-
-                var entryHint = playbackInfoDynamicRangeHints[key];
-                if (entryHint !== 'hdr' && entryHint !== 'sdr') {
-                    continue;
-                }
-                if (pendingHint !== 'unknown' && pendingHint !== entryHint) {
-                    pendingHint = 'unknown';
-                    pendingVideoDelivery = 'unknown';
-                    break;
-                }
-
-                pendingHint = entryHint;
-                if (pendingVideoDelivery === 'unknown') {
-                    pendingVideoDelivery = playbackInfoVideoDeliveryHints[key] || 'unknown';
-                }
-            }
-        }
-
-        if (pendingHint === 'unknown') {
-            return;
-        }
-
-        if (!currentMediaSessionItemId) {
-            setCurrentPlaybackItemId(latestPlaybackInfoRequestItemId, currentPlaybackMediaSourceId, 'pending-playbackinfo');
-        }
-        if (pendingVideoDelivery !== 'unknown') {
-            setPlaybackVideoDelivery(pendingVideoDelivery, 'playbackinfo-pending');
-        }
-        setPlaybackDynamicRange(pendingHint, 'playbackinfo-pending');
     }
 
     function getVideoStreamDiagnostic(payload, mediaSourceId) {
@@ -1982,60 +1753,30 @@
         return summary;
     }
 
-    function applyDynamicRangeFromPlaybackInfo(payload, sourceUrl, reason, context) {
-        if (!webOSPlaybackInfoPatches.isPlaybackInfoUrl(sourceUrl)) {
+    function applyDynamicRangeFromPlaybackInfo(payload, request, reason) {
+        if (!request || (request !== playback.request && request !== playback.prefetch)) return;
+        var id = webOSHdrDecisions.getSelectedMediaSourceId(payload) || request.sourceId;
+        if (!id && playback.itemId === request.itemId) id = playback.sourceId;
+        request.sourceId = id;
+        var source = webOSHdrDecisions.getSelectedPlaybackInfoMediaSource(payload, id);
+        // Keep only a compact decision until fullscreen or a matching
+        // media-session update. Never retain the full MediaStreams payload.
+        request.pending = {
+            reason: reason,
+            hint: webOSHdrDecisions.getDynamicRangeHintFromPlaybackInfoPayload(payload, id),
+            delivery: webOSHdrDecisions.getPlaybackVideoDeliveryFromPlaybackInfoPayload(payload, id),
+            transcodingUrl: source && (source.TranscodingUrl || source.transcodingUrl),
+            pgs: getPgsSubtitleDeliveryDiagnostic(payload, id),
+            reasons: getTranscodeReasonsDiagnostic(payload, id),
+            video: getVideoStreamDiagnostic(payload, id)
+        };
+        if (request !== playback.request) return;
+        if (playbackState === PlaybackState.PLAYING && !matchesPlayback(request, playback.itemId, playback.sourceId)) {
+            playback.prefetch = request;
+            playback.request = null;
             return;
         }
-
-        var itemId = webOSPlaybackInfoPatches.extractItemIdFromPlaybackInfoUrl(sourceUrl);
-        var mediaSourceId = webOSHdrDecisions.getSelectedMediaSourceId(payload) || currentPlaybackMediaSourceId;
-        var selectedMediaSource = webOSHdrDecisions.getSelectedPlaybackInfoMediaSource(payload, mediaSourceId);
-        var hint = webOSHdrDecisions.getDynamicRangeHintFromPlaybackInfoPayload(payload, mediaSourceId);
-        var videoDelivery = webOSHdrDecisions.getPlaybackVideoDeliveryFromPlaybackInfoPayload(payload, mediaSourceId);
-        var pgsDeliveryDiagnostic = getPgsSubtitleDeliveryDiagnostic(payload, mediaSourceId);
-        var transcodeReasonsDiagnostic = getTranscodeReasonsDiagnostic(payload, mediaSourceId);
-        var videoStreamDiagnostic = getVideoStreamDiagnostic(payload, mediaSourceId);
-        hdrDetectionPlaybackInfoLastHint = hint;
-        hdrDetectionPlaybackInfoCount++;
-        cachePlaybackInfoDynamicRangeHint(itemId, mediaSourceId, hint);
-        cachePlaybackInfoVideoDeliveryHint(itemId, mediaSourceId, videoDelivery);
-
-        // Remember which cache entry this playback's own response wrote, so a
-        // later pending-hint apply reads that media source instead of guessing
-        // across every version of the item. Responses from a previous playback
-        // epoch must not claim the slot.
-        var responseEpoch = context && typeof context.epoch === 'number' ? context.epoch : playbackInfoPlaybackEpoch;
-        if (itemId && responseEpoch === playbackInfoPlaybackEpoch) {
-            latestPlaybackInfoCacheKey = getDynamicRangeCacheKey(itemId, mediaSourceId);
-            latestPlaybackInfoCacheEpoch = responseEpoch;
-        }
-        if (playbackState !== PlaybackState.PLAYING) {
-            if (playbackState !== PlaybackState.IDLE) {
-                return;
-            }
-            pgsSubtitleDeliveryDiagnostic = pgsDeliveryDiagnostic;
-            playbackTranscodeReasonsDiagnostic = transcodeReasonsDiagnostic;
-            playbackVideoStreamDiagnostic = videoStreamDiagnostic;
-            rememberPendingPlaybackInfoDynamicRange(itemId, mediaSourceId, hint, videoDelivery, context, reason);
-            rememberPlaybackSessionProbe(itemId, mediaSourceId, selectedMediaSource, videoDelivery, context);
-            return;
-        }
-        if (!shouldApplyPlaybackInfoResponse(itemId, mediaSourceId, context)) {
-            return;
-        }
-        pgsSubtitleDeliveryDiagnostic = pgsDeliveryDiagnostic;
-        playbackTranscodeReasonsDiagnostic = transcodeReasonsDiagnostic;
-        playbackVideoStreamDiagnostic = videoStreamDiagnostic;
-
-        if (itemId) {
-            setCurrentPlaybackItemId(itemId, mediaSourceId, 'item-changed-playbackinfo');
-        }
-        rememberPlaybackSessionProbe(itemId, mediaSourceId, selectedMediaSource, videoDelivery, context);
-        setPlaybackVideoDelivery(videoDelivery, reason || 'playbackinfo');
-
-        if (hint !== 'unknown') {
-            setPlaybackDynamicRange(hint, reason || 'playbackinfo');
-        }
+        applyPendingPlaybackInfo();
     }
 
     function isSubtitleDeliveryUrl(url) {
@@ -2226,7 +1967,7 @@
                 // throw in the inspection turned a correct server response into
                 // a playback error. The XHR twin wraps the identical calls.
                 try {
-                    applyDynamicRangeFromPlaybackInfo(payload, url, 'playbackinfo-fetch', context);
+                    applyDynamicRangeFromPlaybackInfo(payload, context, 'playbackinfo-fetch');
                     return patchBurnedInSubtitleDelivery(payload, 'fetch')
                         ? rebuildPlaybackInfoResponse(response, payload)
                         : response;
@@ -2385,7 +2126,7 @@
             }
 
             xhr.__webOsPlaybackInfoInspected = true;
-            applyDynamicRangeFromPlaybackInfo(read.payload, xhr.__webOsPlaybackInfoUrl, 'playbackinfo-xhr', xhr.__webOsPlaybackInfoContext);
+            applyDynamicRangeFromPlaybackInfo(read.payload, xhr.__webOsPlaybackInfoContext, 'playbackinfo-xhr');
         } catch (error) {
             // Ignore JSON parse errors.
         }
@@ -2393,7 +2134,7 @@
 
     function inspectPlaybackSessionsXhrResponse(xhr) {
         try {
-            if (!xhr || !isPlaybackSessionsUrl(xhr.__webOsPlaybackSessionsUrl)) {
+            if (!xhr || !xhr.__webOsPlaybackSessionsUrl || !isCurrentSessionRead(xhr.__webOsSessionRead)) {
                 return;
             }
             if (xhr.status && (xhr.status < 200 || xhr.status >= 300)) {
@@ -2401,7 +2142,7 @@
             }
             var read = readPlaybackInfoXhrPayload(xhr);
             if (read) {
-                applyPlaybackSessionsPayload(read.payload, null, 'sessions-existing-xhr');
+                applyPlaybackSessionsPayload(read.payload, null, 'sessions-existing-xhr', xhr.__webOsSessionRead);
             }
         } catch (error) {
             debugLog('Failed to inspect XHR Sessions response:', error);
@@ -2733,6 +2474,9 @@
                         });
                     }
 
+                    if (this.__webOsPlaybackSessionsUrl) {
+                        this.__webOsSessionRead = playbackState === PlaybackState.PLAYING ? beginSessionRead() : null;
+                    }
                     if (this.__webOsPlaybackSessionsUrl
                         && !this.__webOsPlaybackSessionsLoadendHooked
                         && this.addEventListener) {
@@ -3075,18 +2819,26 @@
 
             var itemId = mediaInfo && mediaInfo.itemId ? mediaInfo.itemId.toString() : null;
             var mediaSourceId = webOSHdrDecisions.getSelectedMediaSourceId(mediaInfo);
-            var normalizedMediaSourceId = mediaSourceId ? mediaSourceId.toString() : null;
-            var previousItemId = currentMediaSessionItemId;
-            if (itemId && playbackState !== PlaybackState.EXITING) {
+            if (playbackState === PlaybackState.EXITING) {
+                // A next-episode announcement can precede both fullscreen
+                // and PlaybackInfo. Ignore trailing updates for the old title.
+                if (itemId && (itemId !== playback.itemId || (mediaSourceId && playback.sourceId !== mediaSourceId))
+                    && (!playback.request || matchesPlayback(playback.request, itemId, mediaSourceId))) {
+                    setCurrentPlaybackItemId(itemId, mediaSourceId, 'next-media-session');
+                }
+                postMessage('updateMediaSession', { mediaInfo: mediaInfo });
+                return;
+            }
+            var previousItemId = playback.itemId;
+            if (itemId) {
+                setCurrentPlaybackItemId(itemId, mediaSourceId, 'item-changed');
                 if (playbackState === PlaybackState.PLAYING) {
-                    if (previousItemId !== itemId) {
-                        startPlaybackStartMaxBitrateForce('media-session-item-change');
-                    }
+                    if (previousItemId !== itemId) startPlaybackStartMaxBitrateForce('media-session-item-change');
+                    applyPendingPlaybackInfo();
                 } else {
                     setPlaybackState(PlaybackState.PLAYING, 'media-session');
                 }
             }
-            setCurrentPlaybackItemId(itemId, mediaSourceId, 'item-changed');
 
             var dynamicRangeHint = webOSHdrDecisions.getDynamicRangeHintFromMediaInfo(mediaInfo);
             hdrDetectionMediaSessionLastHint = dynamicRangeHint;
@@ -3095,22 +2847,11 @@
             }
 
             if (itemId) {
-                if (playbackVideoDelivery === 'unknown') {
-                    var playbackInfoVideoDelivery = getCachedPlaybackInfoVideoDeliveryHint(itemId, mediaSourceId);
-                    if (playbackInfoVideoDelivery !== 'unknown') {
-                        setPlaybackVideoDelivery(playbackInfoVideoDelivery, 'playbackinfo-cache');
-                    }
-                }
-
-                if (dynamicRangeHint === 'unknown') {
-                    var playbackInfoHint = getCachedPlaybackInfoDynamicRangeHint(itemId, mediaSourceId);
-                    if (playbackInfoHint !== 'unknown') {
-                        setPlaybackDynamicRange(playbackInfoHint, 'playbackinfo-cache');
-                    }
-                }
-
-                fetchDynamicRangeHintForItemId(itemId, mediaSourceId).then(function (itemHint) {
-                    if (currentMediaSessionItemId !== itemId || currentPlaybackMediaSourceId !== normalizedMediaSourceId) {
+                var generation = playbackStartFallbackGeneration;
+                var requestedSource = playback.sourceId;
+                fetchDynamicRangeHintForItemId(itemId, requestedSource).then(function (itemHint) {
+                    if (generation !== playbackStartFallbackGeneration || playbackState !== PlaybackState.PLAYING
+                        || playback.itemId !== itemId || playback.sourceId !== requestedSource) {
                         return;
                     }
 
@@ -3163,7 +2904,7 @@
                 isDuringPlaybackScriptWindow: function () {
                     return playbackState === PlaybackState.PLAYING
                         || isPlaybackStarting()
-                        || !!currentMediaSessionItemId;
+                        || !!playback.itemId;
                 },
                 onLegacyPgsHidden: function () {
                     webOSSettingsInjection.removeLegacyPgsGroup();
