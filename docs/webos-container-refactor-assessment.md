@@ -137,5 +137,7 @@ errors without interrupting playback. XHR must apply corrections at
 - **TV checks.** Run `npm run check` and build the IPK. For startup changes,
   test an early, late and missing device callback. For renderer changes,
   repeat the [G6 comparisons](playback-diagnostics.md#lg-g6-pgs-startup-test).
+  Check [cancellation, repeated playback and HDR to SDR switching](playback-diagnostics.md#lg-g6-regression-test)
+  in one app session to catch stale state across titles.
   Unit tests simulate the player and cannot verify the server's compiled
   bundle or the TV's event ordering.

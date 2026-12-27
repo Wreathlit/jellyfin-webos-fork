@@ -1,6 +1,7 @@
 # Playback diagnostics and LG G6 tests
 
 [Playback settings](../README.md#playback-settings) ·
+[G6 regression results](#lg-g6-regression-test) ·
 [PGS startup](#lg-g6-pgs-startup-test) ·
 [PGS followed by ASS](#lg-g6-playback-order-test) ·
 [ASS warmup](#lg-g6-ass-warmup-test)
@@ -73,6 +74,73 @@ show which paths actually ran. Restart the app between comparisons.
 | `skip` | No suitable blank interval before a dense group. |
 | `armed` / `busy` | Waiting for an eligible interval or rendering the preview. |
 | Milliseconds or `done` | Preview finished. A number gives its cost, independent of when the subtitle appears. |
+
+## LG G6 regression test
+
+On 2026-12-27, an LG OLED65G6 ran client 1.2.2 (`1e5dbbf`) against
+Jellyfin 12.4. The app stayed open through two embedded PGS tracks, the
+ASS comparison and the HDR to SDR switch. Server cache state was uncontrolled.
+
+### PGS startup and cancellation
+
+The player, loader and worker bindings all reported `ok`. Both tracks used
+the worker. Times in the table start at renderer creation.
+
+| MKV track | Index entries | First nonempty cue | Index complete |
+| --- | ---: | ---: | ---: |
+| First, reloaded from the start | 2,630 | 3.104 s | 10.227 s |
+| Second title | 2,896 | 2.538 s | 12.336 s |
+
+On the 55.9 MiB first track, the first 21 entries arrived within 373 ms of
+reloading. At **film time 2.163 s**, WebGL2 was drawing cue 0 within its
+2.002–2.336 s interval. Only 764 entries had been indexed.
+
+- Disabling at entry 65 aborted the in-flight request, removed the canvas
+  and cleared the loading indicator. Both `sup` and `done` showed `cancelled`.
+  No further requests started in the 1.3 s before re-enabling the track.
+  The reload finished in 9.204 s.
+- Seeking from 2.6 s to 174 s cleared the old cue while the index extended
+  only to 31.865 s. Disabling and immediately re-enabling left the old
+  index at 143 entries. The replacement finished in 9.662 s with one canvas.
+- After the first track and again at the final SDR pause, page WASM capacity
+  was 1.06 MiB. The bitmap worker measured 60.75 and 64.75 MiB respectively.
+  These figures describe linear memory capacity, including reusable space.
+
+### Complex ASS after both PGS tracks
+
+Both passes ran from 22:00.698 to 22:26 at 1080p with `wasm-blend` and a
+23.976 fps target. The first pass spent 1.747 s warming the effect during
+the blank interval. No preview frame reached the visible canvas.
+
+| Measurement | First pass | Replay |
+| --- | ---: | ---: |
+| First regular render, subtitle time | 22:12.441 | 22:12.443 |
+| Worker renders in the first 2 s of the effect | 43 | 48 |
+| Longest gap between canvas draws | 99 ms | 90 ms |
+| Draw gaps ≥100 ms | 0 | 0 |
+| Canvas draw time P95 | 5.6 ms | 4.4 ms |
+| Subtitle draws/s | 21.5 | 21.2 |
+| Page animation callbacks/s | 59.8 | 59.9 |
+
+The effect started at 22:12.420. The rates and P95 cover 22:12.5–22:25.5.
+The previous near-second stall did not recur, though some draws were more
+than one 41.7 ms frame apart. The TV updated video time roughly every
+200 ms, so subtitle timestamps cannot establish exact panel timing.
+
+### HDR to SDR
+
+With a 4K HDR10 source, `why=AudioCodecNotSupported` appeared both when
+the session reported video transcoding and when it reported video copy.
+The UI stayed undimmed during `video=transcode`. With DTS 5.1 selected and
+`video=directstream`, UI brightness dropped to 30% and the subtitle canvas
+to 50%. Exiting removed dimming. The next 1080p SDR direct play remained
+undimmed through pause.
+
+On the 4K MKV, PGS track 20 still showed `sup=waiting` after about 38 s.
+Exiting cancelled the request before response headers arrived. This alone
+cannot distinguish extraction time from server queuing or network delay.
+This run did not cover cold BDMV extraction, changing Auto quality or
+cancelling a server connection.
 
 ## LG G6 PGS startup test
 
